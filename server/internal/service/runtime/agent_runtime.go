@@ -257,7 +257,7 @@ func (r *agentRuntime) handleEvent(ctx context.Context, event *eventqueue.AgentE
 	if event.Type == eventqueue.EventTypeAlarmCreated {
 		// Alarm registration is a control-plane effect, not a Decide opportunity.
 		if p, ok := event.Payload.(*eventqueue.AlarmCreatedPayload); ok && p != nil {
-			armScheduledEvent(p.ScheduledEventID)
+			armAlarm(p.AlarmID)
 		} else {
 			applogger.Error("alarm registration has invalid payload", "person_id", r.agentPersonID)
 		}
@@ -489,7 +489,7 @@ func (r *agentRuntime) executeActions(ctx context.Context, situation *Situation,
 				endActionLogged(act.ID, "create_alarm")
 				continue
 			}
-			r.handleCreateAlarmAction(act, situation)
+			r.handleCreateAlarmAction(act)
 			endActionLogged(act.ID, "create_alarm")
 		case action.CancelAlarm:
 			if act.CancelAlarmPlan == nil {
@@ -497,10 +497,7 @@ func (r *agentRuntime) executeActions(ctx context.Context, situation *Situation,
 				endActionLogged(act.ID, "cancel_alarm")
 				continue
 			}
-			if err := cancelScheduledAlarm(r.agentPersonID, act.ID, act.CancelAlarmPlan.AlarmID); err != nil {
-				applogger.Error("cancel_alarm action failed", "person_id", r.agentPersonID, "action_id", act.ID, "alarm_id", act.CancelAlarmPlan.AlarmID, "error", err)
-				endActionLogged(act.ID, "cancel_alarm")
-			}
+			r.handleCancelAlarm(act)
 		case action.UpdateBio:
 			if act.BioUpdate == nil {
 				applogger.Error("update_bio action has no bio_update", "agent_config_id", r.agentConfigID)
@@ -934,20 +931,6 @@ func (r *agentRuntime) executeChat(ctx context.Context, situation *Situation, pl
 		targetSessionID = plan.SessionID
 	}
 
-	// Fast path: scheduled send_message carries pre-computed content. Commit
-	// it directly without loading session context or running the LLM pipeline.
-	if plan.Content != "" {
-		r.weakUpdateAgentStatusInSession(targetSessionID, model.ParticipantStatusWorking)
-		defer r.weakUpdateAgentStatusInSession(targetSessionID, model.ParticipantStatusIdle)
-		queued = r.queueChatCommit(ctx, &commitRequest{
-			actionID:              actionID,
-			sessionID:             targetSessionID,
-			content:               plan.Content,
-			expressionInstruction: plan.ExpressionInstruction,
-		})
-		return
-	}
-
 	session, err := dops.GetSession(targetSessionID)
 	if err != nil {
 		applogger.Error("executeChat: failed to load session",
@@ -959,14 +942,7 @@ func (r *agentRuntime) executeChat(ctx context.Context, situation *Situation, pl
 	// Cross-session actions must build context from their target session.
 	var trigger *chat.Trigger
 	if event != nil {
-		if payload, ok := event.Payload.(*eventqueue.ScheduledEventPayload); ok {
-			trigger = &chat.Trigger{
-				Type: chat.TriggerAlarm,
-				Alarm: &chat.TriggerAlarmData{
-					SelfReminder: payload.Message,
-				},
-			}
-		} else if event.Type == eventqueue.EventTypeNewPrivateChatMessage && event.SessionID == targetSessionID {
+		if event.Type == eventqueue.EventTypeNewPrivateChatMessage && event.SessionID == targetSessionID {
 			trigger = &chat.Trigger{Type: chat.TriggerMessage}
 		}
 	}
@@ -1253,9 +1229,9 @@ func buildMetadata(event *eventqueue.AgentEvent) *focusedwork.Metadata {
 				},
 			}
 		}
-	case eventqueue.EventTypeScheduled:
+	case eventqueue.EventTypeAlarm:
 		return &focusedwork.Metadata{
-			SourceType: focusedwork.SourceTypeScheduled,
+			SourceType: focusedwork.SourceTypeAlarm,
 		}
 	case eventqueue.EventTypeWorkCompleted:
 		trigger := "a previous work completed"
@@ -1273,14 +1249,10 @@ func buildMetadata(event *eventqueue.AgentEvent) *focusedwork.Metadata {
 	return nil
 }
 
-// handleCreateAlarmAction executes a action.CreateAlarm action.
-func (r *agentRuntime) handleCreateAlarmAction(act action.Action, situation *Situation) {
+// handleCreateAlarmAction executes a CreateAlarm action.
+func (r *agentRuntime) handleCreateAlarmAction(act action.Action) {
 	plan := act.AlarmPlan
 	actionID := act.ID
-	var sessionID int64
-	if situation.Matter.Event != nil {
-		sessionID = situation.Matter.Event.SessionID
-	}
 	triggerAt, err := time.Parse(time.RFC3339, plan.TriggerAt)
 	if err != nil {
 		applogger.Error("action.CreateAlarm: invalid trigger_at format, skipping",
@@ -1298,45 +1270,8 @@ func (r *agentRuntime) handleCreateAlarmAction(act action.Action, situation *Sit
 		return
 	}
 
-	action := model.ScheduledEventActionFullPipeline
-	if plan.Action == "send_message" {
-		action = model.ScheduledEventActionSendMessage
-	}
-	if action == model.ScheduledEventActionSendMessage {
-		if strings.TrimSpace(plan.ActionContent) == "" {
-			applogger.Error("action.CreateAlarm: 'send_message' action requires action_content, skipping",
-				"agent_config_id", r.agentConfigID,
-			)
-			return
-		}
-		if strings.TrimSpace(plan.ExpressionInstruction) == "" {
-			applogger.Error("action.CreateAlarm: 'send_message' action requires expression_instruction, skipping",
-				"agent_config_id", r.agentConfigID,
-			)
-			return
-		}
-		// A send_message alarm commits pre-computed content directly into its
-		// origin session. Without a session anchor there is nowhere to deliver
-		// it — such an alarm would be silently dropped at trigger time
-		// (executeChat rejects a zero session), so reject it here instead.
-		if sessionID == 0 {
-			applogger.Error("action.CreateAlarm: 'send_message' action requires a session anchor, skipping",
-				"agent_config_id", r.agentConfigID,
-			)
-			return
-		}
-	}
+	record := model.Alarm{PersonID: r.agentPersonID, TriggerAt: triggerAt.UTC(), Reminder: plan.Reminder, Status: model.AlarmStatusPending}
 
-	record := model.ScheduledEvent{
-		PersonID:              r.agentPersonID,
-		SessionID:             sessionID,
-		TriggerAt:             triggerAt.UTC(),
-		Message:               plan.Message,
-		Action:                action,
-		ActionContent:         plan.ActionContent,
-		ExpressionInstruction: plan.ExpressionInstruction,
-		Status:                model.ScheduledEventStatusPending,
-	}
 	tx := database.DB.Begin()
 	if tx.Error != nil {
 		applogger.Error("action.CreateAlarm: failed to begin transaction", "action_id", actionID, "error", tx.Error)
@@ -1344,14 +1279,14 @@ func (r *agentRuntime) handleCreateAlarmAction(act action.Action, situation *Sit
 	}
 	defer tx.Rollback()
 	if err := tx.Create(&record).Error; err != nil {
-		applogger.Error("action.CreateAlarm: failed to create scheduled event record",
+		applogger.Error("action.CreateAlarm: failed to create alarm record",
 			"agent_config_id", r.agentConfigID,
 			"person_id", r.agentPersonID,
 			"error", err,
 		)
 		return
 	}
-	if err := recordActionEffect(tx, actionID, model.ActionEffectScheduledEvent, record.ID); err != nil {
+	if err := recordActionEffect(tx, actionID, model.ActionEffectAlarm, record.ID); err != nil {
 		applogger.Error("action.CreateAlarm: failed to record action source", "action_id", actionID, "error", err)
 		return
 	}
@@ -1371,10 +1306,9 @@ func (r *agentRuntime) handleCreateAlarmAction(act action.Action, situation *Sit
 	applogger.Info("action.CreateAlarm: alarm set",
 		"agent_config_id", r.agentConfigID,
 		"person_id", r.agentPersonID,
-		"scheduled_event_id", record.ID,
+		"alarm_id", record.ID,
 		"trigger_at", triggerAt.In(world.Timezone()).Format(time.RFC3339),
 		"in", until,
-		"action", action,
 	)
 }
 

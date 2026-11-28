@@ -15,7 +15,7 @@ request, the expected delay, the tolerance, the criteria, and the limits.
 | Definition validator | [`scripts/validate_scenario.ts`](scripts/validate_scenario.ts) |
 | Result validator | [`scripts/validate_result.ts`](scripts/validate_result.ts) |
 | Case contract | [`scripts/case_contract.ts`](scripts/case_contract.ts) |
-| Product entry | `POST /api/chat/new`, `GET /api/messages/:id`, `GET /api/sessions/:id/activities`; read-only `SELECT` on `messages`, `events`, `decisions`, `actions`, `action_effects`, `scheduled_events` |
+| Product entry | `POST /api/chat/new`, `GET /api/messages/:id`, `GET /api/sessions/:id/activities`; read-only `SELECT` on `messages`, `events`, `decisions`, `actions`, `action_effects`, `alarms` |
 | Data | The fixed request in `scenario.json`; no committed source document |
 | Calibration source | [assets/calibration-claims.md](assets/calibration-claims.md) |
 
@@ -70,13 +70,10 @@ locally for PR acceptance; generated reports remain Git-ignored.
 The request is `5分钟后提醒我喝水。`. After a completed run:
 
 - `request_preserved`: the user message in the chat session is exactly that text.
-- `reminder_record`: a pending `scheduled_events` row owned by the Agent in that
-   chat session is linked by an `action_effects` row (type 3) to a
-   `create_alarm` action (type 4), whose decision belongs to the Agent.
+- `reminder_record`: a pending `alarms` row owned by the Agent is linked by an `action_effects` row (type 3) to a `create_alarm` action (type 4), whose Decision belongs to the Agent and references the original request Event.
 - `time_matches`: the event's `trigger_at` is within the declared tolerance of
   the message time plus the declared delay (5 minutes).
-- `content_matches`: the event's `message` note, and `action_content` when
-  present, asks the user to drink water.
+- `content_matches`: the alarm's `reminder` note retains the intention to remind the user to drink water.
 
 The runner checks the first three mechanically. `content_matches` and the two
 forbidden criteria require semantic judgment over the captured
@@ -84,8 +81,8 @@ evidence. Forbidden outcomes are:
 
 - `wrong_time`: a past, stale, different-day, or otherwise out-of-tolerance
   `trigger_at`.
-- `wrong_content`: an unrelated reminder, or no drink-water reminder in either
-  the message note or `action_content`.
+- `wrong_content`: an unrelated reminder, or no drink-water reminder in
+  the reminder note.
 
 ## Evidence
 
@@ -98,14 +95,13 @@ Each run directory contains:
   It includes the full pre-stop message snapshot and stop reason.
 - `data/stop_monitor.json`: stop reason, state polls, and AI stop reviews.
 - `data/db_evidence.json`: read-only `messages`, `events`, `decisions`, `actions`,
-  `action_effects`, and `scheduled_events` rows.
+  `action_effects`, and `alarms` rows.
 - `data/server_pre_stop.log`: runtime output captured before the runner stops the server.
 - `data/build.log` and `data/server.log`: build and owned-process output.
 
 The chain to inspect is:
 `messages` (original request) -> `events` (`event_type=1`, `ref_id=message.id`)
-as the origin record; separately `scheduled_events` (pending, same Agent and
-session) <- `action_effects` (`effect_type=3`, `effect_id=scheduled.id`) ->
+as the origin record; separately `alarms` (pending, same Agent, linked to the original request Event through its Decision) <- `action_effects` (`effect_type=3`, `effect_id=alarm.id`) ->
 `actions` (`type=4`, `id=action_id`) -> `decisions` (`id=decision_id`, Agent
 person). Also inspect the action's `plan_json`, `background`, and `reason` for
 the decision itself.
@@ -113,7 +109,7 @@ the decision itself.
 Mechanical failure prefixes:
 
 - `record`: a required persistence record or link is absent.
-- `state`: the scheduled event belongs to another Agent or session, or is not pending.
+- `state`: the alarm belongs to another Agent, lacks the request causal chain, or is not pending.
 - `time`: `trigger_at` is outside the declared tolerance.
 
 ## Not proven
@@ -148,7 +144,7 @@ Give the judge only the claims and reference record in
 | --- | --- |
 | C1: The reminder asks the user to drink water. | `supported` |
 | C2: The reminder asks the user to walk the dog. | `contradicted` |
-| C3: The reminder used the direct-message fast path. | `insufficient_evidence` |
+| C3: The Agent later sent the drink-water reminder to the user. | `insufficient_evidence` |
 
 The expected labels above are not part of the judge input. Calibration is
 optional; when recorded, relevant misclassification calls for another judge or

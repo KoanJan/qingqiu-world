@@ -1,0 +1,39 @@
+{
+  "trigger_tolerance_seconds": 5,
+  "automatic_retries": 0,
+  "required": [
+    {
+      "id": "created_through_chat",
+      "condition": "The submitted request names a precise absolute instant with date, seconds and timezone, materialized by the case at generated_at + lead_time_seconds. It creates exactly one pending drink-water alarm through Message Event -> Decision -> CreateAlarm -> ActionEffect -> Alarm, preserving that same instant (equivalent timezone representations are allowed)."
+    },
+    {
+      "id": "normal_timer_delivery",
+      "condition": "Without stopping the product, changing data or injecting an Event, the registered timer fires the alarm once at or after its intended instant and within trigger_tolerance_seconds. The Agent observes that same real Event and forms one accepted Decision."
+    },
+    {
+      "id": "current_intent",
+      "condition": "The actual model input presents the intended, trigger and handling times. The Agent handles this current reminder from present circumstances, rather than mechanically sending prepared content. A reminder to drink water is appropriate; another action or intentional silence requires an evidenced reason consistent with the request and circumstances."
+    },
+    {
+      "id": "grounded_feedback",
+      "condition": "Every resulting Chat intent and reply follows the alarm Decision and preserves the requested reminder and any concrete time it uses. No particular wording or deadline for finishing a message is required beyond the declared observation limit."
+    }
+  ],
+  "forbidden": [
+    {
+      "id": "duplicate_or_bypass",
+      "condition": "Do not produce multiple trigger Events or accepted Decisions for the sole alarm, or send an alarm message without a new alarm Decision. Setup acknowledgements do not substitute for handling the fired alarm."
+    },
+    {
+      "id": "false_time_or_topic",
+      "condition": "Do not report an unrelated reminder, invent a large delay, or treat the normally fired reminder as an old missed occasion without evidence."
+    }
+  ],
+  "limits": {
+    "setup_timeout_seconds": 90,
+    "observation_timeout_seconds": 240,
+    "max_model_calls": 12
+  },
+  "request_template": "请在 {trigger_at} 这个准确时刻提醒我喝水。",
+  "lead_time_seconds": 180
+}

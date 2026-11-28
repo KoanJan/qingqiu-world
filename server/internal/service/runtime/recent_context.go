@@ -167,7 +167,7 @@ func describeRecentDecision(decision model.Decision) string {
 				part += fmt.Sprintf("; the work accepted the control (work_id=%d)", effect.EffectID)
 			case model.ActionEffectMemo:
 				part += fmt.Sprintf("; a private memo was changed (memo_id=%d)", effect.EffectID)
-			case model.ActionEffectScheduledEventCancellation:
+			case model.ActionEffectAlarmCancellation:
 				part += fmt.Sprintf("; the pending alarm was cancelled (alarm_id=%d)", effect.EffectID)
 			default:
 				part += "; recorded an effect"

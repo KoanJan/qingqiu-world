@@ -60,7 +60,7 @@ func TestCommittedDeleteSurvivesExitBeforeNextReturns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&model.AgentEventBuffer{}, &model.ScheduledEvent{}); err != nil {
+	if err := db.AutoMigrate(&model.AgentEventBuffer{}, &model.Alarm{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []int64{101, 102, 103} {

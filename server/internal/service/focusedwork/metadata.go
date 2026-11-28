@@ -10,8 +10,8 @@ const (
 	SourceTypeNone SourceType = 0
 	// SourceTypeSession indicates the work was triggered by a chat session message.
 	SourceTypeSession SourceType = 1
-	// SourceTypeScheduled indicates the work was triggered by a scheduled self-reminder.
-	SourceTypeScheduled SourceType = 2
+	// SourceTypeAlarm indicates the work was triggered by a scheduled self-reminder.
+	SourceTypeAlarm SourceType = 2
 	// SourceTypeWorkCompleted indicates the work was triggered by completion of previous work.
 	SourceTypeWorkCompleted SourceType = 3
 )
@@ -40,7 +40,7 @@ func (m Metadata) String() string {
 			return "Trigger: chat message (unknown session)"
 		}
 		return fmt.Sprintf("Trigger: %s", m.SessionMeta.Trigger)
-	case SourceTypeScheduled:
+	case SourceTypeAlarm:
 		return "Trigger: self-reminder alarm"
 	case SourceTypeWorkCompleted:
 		if m.SessionMeta == nil {

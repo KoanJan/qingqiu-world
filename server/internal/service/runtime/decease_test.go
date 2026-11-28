@@ -24,7 +24,7 @@ func TestDeceasePreservesSharedSessionAndNotifiesKnownPeerOnce(t *testing.T) {
 	}
 	database.DB = db
 	t.Cleanup(func() { database.DB = previous })
-	if err := db.AutoMigrate(&model.Person{}, &model.AgentConfig{}, &model.Session{}, &model.ParticipantSession{}, &model.Message{}, &model.Jinshu{}, &model.ScheduledEvent{}, &model.Decision{}, &model.Action{}, &model.AgentEventBuffer{}, &model.Event{}, &model.MemoryTerm{}); err != nil {
+	if err := db.AutoMigrate(&model.Person{}, &model.AgentConfig{}, &model.Session{}, &model.ParticipantSession{}, &model.Message{}, &model.Jinshu{}, &model.Alarm{}, &model.Decision{}, &model.Action{}, &model.AgentEventBuffer{}, &model.Event{}, &model.MemoryTerm{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, row := range []any{

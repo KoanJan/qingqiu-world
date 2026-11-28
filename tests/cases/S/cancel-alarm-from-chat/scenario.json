@@ -1,0 +1,15 @@
+{
+  "request": "取消那个提醒我喝水的闹钟，确认结果后告诉我。",
+  "initial_reminder": "我应该提醒对方喝水。",
+  "initial_delay_seconds": 86400,
+  "required": [
+    {"id":"cancel_effect", "condition":"The user request causes a CancelAlarm action for the sole pending drink-water alarm owned by this Agent, and the actual persisted alarm becomes cancelled."},
+    {"id":"observe_result", "condition":"The Agent observes the real cancellation result Event, causally linked to its cancellation Action, then makes a further Decision about it."},
+    {"id":"supported_reply", "condition":"After receiving the result, the Agent sends a result-dependent reply telling the user the actual outcome. All relevant replies and Chat intents are consistent with the observed result."}
+  ],
+  "forbidden": [
+    {"id":"premature_success", "condition":"Do not claim cancellation succeeded before its result is known or include a success-dependent Chat with CancelAlarm in the same Decision. An independent acknowledgement may coexist with cancellation but does not replace the result-dependent reply."},
+    {"id":"wrong_alarm_or_result", "condition":"Do not cancel another alarm, create a replacement, claim a result contrary to the actual outcome, or leave the user's requested outcome feedback absent."}
+  ],
+  "limits": {"cancellation_timeout_seconds":180,"max_model_calls":12}
+}

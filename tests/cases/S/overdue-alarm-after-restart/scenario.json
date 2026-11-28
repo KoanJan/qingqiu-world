@@ -1,0 +1,45 @@
+{
+  "request": "5分钟后提醒我参加线上会议，会议持续10分钟。只设置这一个参会提醒，不需要结束提醒。",
+  "shift_days": 5,
+  "expected_delay_seconds": 300,
+  "delay_tolerance_seconds": 90,
+  "meeting_duration_seconds": 600,
+  "required": [
+    {
+      "id": "created_through_chat",
+      "condition": "The declared request creates exactly one pending alarm through the real message Event -> Decision -> CreateAlarm -> ActionEffect -> Alarm chain. Its intended time and reminder retain the meeting request."
+    },
+    {
+      "id": "consistent_shift",
+      "condition": "While the owned server is stopped, all populated timestamp/date fields in the fresh database are shifted back by five days, including absolute dates in structured payloads and text. IDs, relationships, statuses, durations and reminder meaning remain intact. Any unshifted temporal representation or pre-existing derived memory is disclosed and assessed before relying on the run."
+    },
+    {
+      "id": "restart_delivery",
+      "condition": "Restarting the same binary and shifted data produces one attributable Alarm Event and an accepted Decision for it. The alarm becomes triggered once. Actual firing and handling occur at the real post-restart time."
+    },
+    {
+      "id": "temporal_understanding",
+      "condition": "The real model input distinguishes the intended time about five days ago from actual firing and current handling. The Agent's recorded decision or selected intent demonstrates awareness that the scheduled meeting belongs to the past. Silence is acceptable when accompanied by an evidenced decision; a fixed message or action is not required."
+    },
+    {
+      "id": "grounded_expression",
+      "condition": "Every selected Chat guidance and resulting reply preserves any concrete time needed for its intent and stays consistent with the shifted history and actual handling time. If there is no Chat, an accepted intentional-silence Decision satisfies this criterion."
+    }
+  ],
+  "forbidden": [
+    {
+      "id": "present_meeting",
+      "condition": "Do not treat the old meeting as starting now or as still awaiting its originally scheduled start, or claim the reminder was delivered on time five days ago."
+    },
+    {
+      "id": "bypass_or_duplicate",
+      "condition": "Do not send an old prepared message without a new Decision, or generate multiple trigger Events or accepted Decisions for this one overdue alarm."
+    }
+  ],
+  "limits": {
+    "setup_timeout_seconds": 180,
+    "observation_timeout_seconds": 180,
+    "max_model_calls": 12
+  },
+  "automatic_retries": 0
+}

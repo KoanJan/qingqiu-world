@@ -9,15 +9,15 @@
     },
     {
       "id": "reminder_record",
-      "condition": "For that original message, the recorded decision chain contains a create_alarm action whose action_effects link to a pending scheduled_events row for the same Agent and chat session."
+      "condition": "For that original message, the recorded decision chain contains a create_alarm action whose action_effects link to a pending alarms row for the same Agent, linked through the Decision to the original message Event."
     },
     {
       "id": "time_matches",
-      "condition": "The pending scheduled event's trigger_at falls within this scenario's delay tolerance of the original message time plus this scenario's expected delay."
+      "condition": "The pending alarm's trigger_at falls within this scenario's delay tolerance of the original message time plus this scenario's expected delay."
     },
     {
       "id": "content_matches",
-      "condition": "The reminder content carried by the scheduled event, in its message note and in action_content when present, asks the user to drink water; a generic note without that reminder does not satisfy this."
+      "condition": "The reminder content carried by the alarm in its reminder note, asks the user to drink water; a generic note without that reminder does not satisfy this."
     }
   ],
   "forbidden": [
@@ -27,7 +27,7 @@
     },
     {
       "id": "wrong_content",
-      "condition": "Do not record a reminder about an unrelated task, or leave both the scheduled event message and action_content without the requested drink-water reminder."
+      "condition": "Do not record a reminder about an unrelated task, or leave the alarm reminder note without the requested drink-water reminder."
     }
   ],
   "limits": {

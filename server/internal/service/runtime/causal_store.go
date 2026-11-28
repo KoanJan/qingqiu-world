@@ -123,8 +123,10 @@ func durableEventType(eventType eventqueue.AgentEventType) (model.EventType, err
 	switch eventType {
 	case eventqueue.EventTypeNewPrivateChatMessage:
 		return model.EventTypeMessage, nil
-	case eventqueue.EventTypeScheduled:
-		return model.EventTypeScheduled, nil
+	case eventqueue.EventTypeAlarmCancelled:
+		return model.EventTypeAlarmCancelled, nil
+	case eventqueue.EventTypeAlarm:
+		return model.EventTypeAlarm, nil
 	case eventqueue.EventTypeWorkCompleted:
 		return model.EventTypeWorkCompleted, nil
 	case eventqueue.EventTypeBiography:
@@ -242,7 +244,7 @@ func endActionLogged(actionID int64, operation string) {
 
 // recordActionEffect adds a private, application-validated source relation.
 func recordActionEffect(tx *gorm.DB, actionID int64, effectType model.ActionEffectType, effectID int64) error {
-	if actionID <= 0 || effectID <= 0 || effectType < model.ActionEffectWork || effectType > model.ActionEffectScheduledEventCancellation {
+	if actionID <= 0 || effectID <= 0 || effectType < model.ActionEffectWork || effectType > model.ActionEffectAlarmCancellation {
 		return fmt.Errorf("invalid action effect: action=%d type=%d effect=%d", actionID, effectType, effectID)
 	}
 	var action model.Action

@@ -28,10 +28,16 @@ func Serialize(event *AgentEvent) (string, error) {
 			return "", fmt.Errorf("invalid new message payload")
 		}
 		payloadJSON, err = json.Marshal(payload)
-	case EventTypeScheduled:
-		payload, ok := event.Payload.(*ScheduledEventPayload)
+	case EventTypeAlarm:
+		payload, ok := event.Payload.(*AlarmPayload)
 		if !ok || payload == nil {
-			return "", fmt.Errorf("invalid scheduled event payload")
+			return "", fmt.Errorf("invalid alarm payload")
+		}
+		payloadJSON, err = json.Marshal(payload)
+	case EventTypeAlarmCancelled:
+		payload, ok := event.Payload.(*AlarmCancelledPayload)
+		if !ok || payload == nil {
+			return "", fmt.Errorf("invalid alarm cancellation payload")
 		}
 		payloadJSON, err = json.Marshal(payload)
 	case EventTypeWorkCompleted:
@@ -146,8 +152,14 @@ func unmarshalEventPayload(event *AgentEvent, raw json.RawMessage) error {
 			return err
 		}
 		event.Payload = payload
-	case EventTypeScheduled:
-		payload := &ScheduledEventPayload{}
+	case EventTypeAlarm:
+		payload := &AlarmPayload{}
+		if err := json.Unmarshal(raw, payload); err != nil {
+			return err
+		}
+		event.Payload = payload
+	case EventTypeAlarmCancelled:
+		payload := &AlarmCancelledPayload{}
 		if err := json.Unmarshal(raw, payload); err != nil {
 			return err
 		}

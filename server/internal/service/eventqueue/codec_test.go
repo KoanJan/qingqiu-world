@@ -20,6 +20,7 @@ func TestResultPayloadsPreserveContextAcrossStoredFormats(t *testing.T) {
 		{"received_jinshu_list", EventTypeJinshuListed, &JinshuListedPayload{Query: "report", Page: 2, Results: []JinshuListItem{{JinshuID: 41, FromName: "Sender", Topic: "Report", IsRead: true, CreatedAt: "2026-11-24T09:00:00+08:00"}}}},
 		{"sent_jinshu_list", EventTypeJinshuSentListed, &JinshuSentListedPayload{Query: "report", Page: 3, Results: []JinshuSentListItem{{JinshuID: 42, ToName: "Recipient", Topic: "Report", CreatedAt: "2026-11-24T10:00:00+08:00"}}}},
 		{"owned_space_inspection", EventTypeOwnedSpaceInspected, &OwnedSpaceInspectedPayload{Scope: "work/7", Result: "report.txt: 128 bytes"}},
+		{"alarm_cancelled", EventTypeAlarmCancelled, &AlarmCancelledPayload{AlarmID: 51, Outcome: model.AlarmCancellationAlreadyTriggered}},
 		{"execution_slot_available", EventTypeExecutionSlotAvailable, &ExecutionSlotAvailablePayload{WaitActionID: 51, Intention: "Review the completed report"}},
 	}
 	for _, tc := range cases {

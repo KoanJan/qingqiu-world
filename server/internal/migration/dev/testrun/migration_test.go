@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"testing"
 
 	"qingqiu-world-server/internal/config"
@@ -93,7 +94,15 @@ func TestReleasedDataMigratesOnceWithoutTestTables(t *testing.T) {
 	if err := db.First(&person, person.ID).Error; err != nil || person.Name != "restart owner" {
 		t.Fatalf("business data changed: %+v, error = %v", person, err)
 	}
+	// Revision 4 replaces the released alarm table; neither table is test metadata.
+	for i, table := range before {
+		if table == "scheduled_events" {
+			before[i] = "alarms"
+		}
+	}
+	sort.Strings(before)
 	after, err := db.Migrator().GetTables()
+	sort.Strings(after)
 	if err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatalf("test infrastructure changed product tables: before=%v after=%v error=%v", before, after, err)
 	}

@@ -21,9 +21,12 @@ import (
 	"qingqiu-world-server/internal/service/llm"
 )
 
-func TestChatPlanSchemaRequiresDeliveryTarget(t *testing.T) {
+func TestChatPlanSchemaRequiresDeliveryTargetAndExplainsGuidance(t *testing.T) {
 	var schema struct {
-		Required []string `json:"required"`
+		Required   []string `json:"required"`
+		Properties map[string]struct {
+			Description string `json:"description"`
+		} `json:"properties"`
 	}
 	if err := json.Unmarshal(llm.GenerateSchema[action.ChatPlan](), &schema); err != nil {
 		t.Fatal(err)
@@ -38,6 +41,14 @@ func TestChatPlanSchemaRequiresDeliveryTarget(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("ChatPlan schema does not require %q: %v", field, schema.Required)
+		}
+	}
+	// Commas delimit jsonschema tag options. Check the emitted contract so
+	// guidance's information boundary cannot silently disappear after parsing.
+	description := schema.Properties["guidance"].Description
+	for _, boundary := range []string{"known facts", "recall results", "background and reason", "final wording is generated separately"} {
+		if !strings.Contains(description, boundary) {
+			t.Errorf("emitted guidance description lost %q: %q", boundary, description)
 		}
 	}
 }

@@ -24,7 +24,7 @@ func recallTestDB(t testing.TB) *gorm.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&model.Person{}, &model.Session{}, &model.ParticipantSession{}, &model.Message{}, &model.Event{}, &model.AgentObservation{}, &model.Decision{}, &model.Action{}, &model.ActionEffect{}, &model.Work{}, &model.FocusHandoff{}, &model.MemoryTerm{}, &model.EntityProfile{}, &model.Jinshu{}, &model.AgentBiography{}, &model.PSDigest{}, &model.ScheduledEvent{}, &model.DailyMemory{}, &model.CognitiveMemory{}, &model.CognitiveMemoryVersion{}, &model.CognitiveProcess{}); err != nil {
+	if err := db.AutoMigrate(&model.Person{}, &model.Session{}, &model.ParticipantSession{}, &model.Message{}, &model.Event{}, &model.AgentObservation{}, &model.Decision{}, &model.Action{}, &model.ActionEffect{}, &model.Work{}, &model.FocusHandoff{}, &model.MemoryTerm{}, &model.EntityProfile{}, &model.Jinshu{}, &model.AgentBiography{}, &model.PSDigest{}, &model.Alarm{}, &model.DailyMemory{}, &model.CognitiveMemory{}, &model.CognitiveMemoryVersion{}, &model.CognitiveProcess{}); err != nil {
 		t.Fatal(err)
 	}
 	database.DB = db
@@ -586,7 +586,7 @@ func TestRecallIndexMigratesExistingEvents(t *testing.T) {
 	}
 	database.DB = db
 	t.Cleanup(func() { database.DB = old })
-	for _, row := range []any{&model.Person{}, &model.Session{}, &model.ParticipantSession{}, &model.Message{}, &model.Event{}, &model.AgentObservation{}, &model.Decision{}, &model.Action{}, &model.ActionEffect{}, &model.Work{}, &model.FocusHandoff{}, &model.EntityProfile{}, &model.Jinshu{}, &model.AgentBiography{}, &model.PSDigest{}, &model.ScheduledEvent{}} {
+	for _, row := range []any{&model.Person{}, &model.Session{}, &model.ParticipantSession{}, &model.Message{}, &model.Event{}, &model.AgentObservation{}, &model.Decision{}, &model.Action{}, &model.ActionEffect{}, &model.Work{}, &model.FocusHandoff{}, &model.EntityProfile{}, &model.Jinshu{}, &model.AgentBiography{}, &model.PSDigest{}, &model.Alarm{}} {
 		if err := db.AutoMigrate(row); err != nil {
 			t.Fatal(err)
 		}

@@ -12,13 +12,14 @@ const (
 	EventTypeJinshu                                      // A jinshu delivery from one person to another
 	EventTypeWorkCompleted                               // A work's completion record (episodic gist of what the agent did)
 	EventTypePSDigest                                    // A private-space session digest (decisions and ideas from one loop run)
-	EventTypeScheduled                                   // A scheduled alarm firing
+	EventTypeAlarm                                       // A scheduled alarm firing
 	EventTypeJinshuListed                                // A received-jinshu list result
 	EventTypeJinshuSent                                  // A sent-jinshu outcome
 	EventTypeJinshuSentListed                            // A sent-jinshu list result
 	EventTypeOwnedSpaceInspected                         // A bounded owned-space inspection result
 	EventTypeExecutionSlotAvailable                      // A previously requested sustained slot became available
 	EventTypeSystemNotification                          // A world fact announced by the system
+	EventTypeAlarmCancelled                              // An owned alarm cancellation outcome
 )
 
 // Event represents an external event in the unified event table.
@@ -60,8 +61,8 @@ func (e Event) EffectTarget() (ActionEffectType, int64) {
 		return ActionEffectWork, e.RefID
 	case EventTypePSDigest:
 		return ActionEffectPSDigest, e.RefID
-	case EventTypeScheduled:
-		return ActionEffectScheduledEvent, e.RefID
+	case EventTypeAlarm:
+		return ActionEffectAlarm, e.RefID
 	case EventTypeJinshu, EventTypeJinshuSent:
 		return ActionEffectJinshu, e.RefID
 	}

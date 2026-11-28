@@ -120,7 +120,7 @@ var eventRecallBranches = []eventRecallBranch{
 	{eventType: model.EventTypeJinshuSent, table: "jinshus", ownerField: "from_person_id", effectType: model.ActionEffectJinshu},
 	{eventType: model.EventTypeWorkCompleted, table: "works", ownerField: "person_id", effectType: model.ActionEffectWork},
 	{eventType: model.EventTypePSDigest, table: "ps_digests", ownerField: "person_id"},
-	{eventType: model.EventTypeScheduled, table: "scheduled_events", ownerField: "person_id", effectType: model.ActionEffectScheduledEvent},
+	{eventType: model.EventTypeAlarm, table: "alarms", ownerField: "person_id", effectType: model.ActionEffectAlarm},
 }
 
 // recallEventCandidates runs only the relevant event-type branches. Each

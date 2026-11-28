@@ -229,6 +229,8 @@ The resolved partner name flows through:
 
 Chat receives context derived from `ChatComprehension` (plus `Guidance` from Decide and any Focus result). It does not repeat preprocessing or person-state inference. If history keywords are present, it searches observed messages **after** resolving its target session, then assembles context and streams the response. Deeper KB inspection belongs to Focus.
 
+`ChatPlan.Guidance` carries both the current speaking intention and the known facts needed to express it accurately. Chat does not automatically inherit the full Decide context, its recall results, or the current Action's background and reason. Decide therefore preserves necessary concrete details in guidance while leaving the final wording to Chat.
+
 The chat phase chooses between two context assembly strategies based on message volume:
 
 ```
@@ -325,20 +327,9 @@ All dynamic context (whether simple or engineered) is packed into a **single use
 
 ### Trigger Override
 
-When the event source is a scheduled alarm (the agent's own `wake_me_when`), the trigger message loaded at `ReadMessageRange[1]` is rewritten before context assembly:
+An alarm is an external reminder handled through ordinary Comprehend and Decide. Its context includes the earlier reminder, intended trigger time, actual trigger time, handling time and delay, plus an authorized account of its creation. It does not rewrite a conversation message or force a Chat.
 
-```
-Original alarm text: "Remind me to check the report at 3pm"
-At trigger time → "[ALARM NOTIFICATION] An alarm you set has just triggered. This is NOT a new request — you set this alarm yourself earlier. Take action now based on your self-reminder below.
-
-Your self-reminder: {alarm message text}
-
-[Original message for reference: {original alarm text}]"
-```
-
-This prevents the LLM from misinterpreting the trigger as a new user request — it frames it as "you asked to be reminded of this, here it is."
-
-The trigger message is loaded from `ReadMessageRange[1]` (the upper bound of the fixed batch boundary). This is a pipeline-level mechanism, separate from the `trigger` causal-description field in task metadata (see [agent-runtime-event-loop.md](./agent-runtime-event-loop.md)).
+When Decide chooses Chat, the normal pipeline composes from that new Action's intent and current conversation context. Alarm payloads and former prepared-message instructions are not injected into Chat as execution commands. See [the event loop's alarm boundary](./agent-runtime-event-loop.md#alarm-boundary-and-cancellation-feedback).
 
 ## Memory Feedback Loop
 

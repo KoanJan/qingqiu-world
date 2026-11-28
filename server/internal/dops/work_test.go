@@ -78,7 +78,7 @@ func TestListSessionActivityWorksFollowsRecordedCauses(t *testing.T) {
 	create(legacyWork)
 	// A Work may have an explicit Session origin even when its Decision was
 	// triggered by a non-message Event. Its descendants retain that origin.
-	scheduledEvent := &model.Event{EventType: model.EventTypeScheduled, RefID: 77}
+	scheduledEvent := &model.Event{EventType: model.EventTypeAlarm, RefID: 77}
 	create(scheduledEvent)
 	scheduledDecision := &model.Decision{PersonID: 12, EventID: scheduledEvent.ID}
 	create(scheduledDecision)

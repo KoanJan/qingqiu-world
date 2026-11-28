@@ -20,7 +20,7 @@ func TestInterruptedEventBufferPreservesUndecidedDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&model.Decision{}, &model.AgentEventBuffer{}, &model.ScheduledEvent{}); err != nil {
+	if err := db.AutoMigrate(&model.Decision{}, &model.AgentEventBuffer{}, &model.Alarm{}); err != nil {
 		t.Fatal(err)
 	}
 	database.DB = db

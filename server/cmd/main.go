@@ -145,7 +145,7 @@ func main() {
 	eventqueue.Init()
 
 	// Start all agent runtimes and recover orphaned scheduled events.
-	// recoverScheduledEvents() is called inside Start() after all runtimes
+	// recoverAlarms() is called inside Start() after all runtimes
 	// have subscribed to the event queue.
 	// KB retrieval must be ready before runtimes can consume an incoming event.
 	// Startup verifies only legacy revisions whose provenance is still unknown;
