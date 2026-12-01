@@ -20,7 +20,7 @@ import {
   sha256,
   utcNow,
 } from "../tools.ts";
-import type { ServerStatus, Status } from "../tools.ts";
+import type { ServerLifecycle, Status } from "../tools.ts";
 import { RESULT_SCHEMA_VERSION } from "./semantic_contract.ts";
 import type { BaseScenario, Environment } from "./semantic_contract.ts";
 import { TIMEOUT_STOP_REASON } from "./capture_monitor.ts";
@@ -64,7 +64,7 @@ export type WorkflowContext<S extends BaseScenario> = {
   record: RunRecord;
   scenario: S;
   base: string;
-  server: ServerStatus;
+  server: ServerLifecycle;
   llmId: number;
   /** Staged copy of the declared source, or null when the workflow has no fixture. */
   fixture: string | null;

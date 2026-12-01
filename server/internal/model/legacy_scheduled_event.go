@@ -2,6 +2,9 @@ package model
 
 import "time"
 
+// ActionEffectScheduledEvent is the historical spelling used by frozen migrations.
+const ActionEffectScheduledEvent = ActionEffectAlarm
+
 // ScheduledEventStatus constants.
 type ScheduledEventStatus int
 
@@ -44,6 +47,8 @@ const (
 //     or the full pipeline path. The agent decides this at alarm-creation time.
 //   - ActionContent and ExpressionInstruction are the LLM-authored message
 //     values preserved for the fast path.
+//
+// ScheduledEvent is retained only for historical migration inputs. Runtime uses Alarm.
 type ScheduledEvent struct {
 	ID                    int64                `gorm:"primaryKey;autoIncrement" json:"id"`
 	PersonID              int64                `gorm:"not null;index:idx_se_person_status" json:"person_id"`

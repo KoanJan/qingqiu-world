@@ -36,7 +36,7 @@ Recent conversation:
 
 ---
 
-%s%s%s%s%sYou are talking to %s. Address them directly. Use the same language as the conversation.
+%s%s%s%sYou are talking to %s. Address them directly. Use the same language as the conversation.
 
 Your listener can see the conversation above — they already know what was said. Only say what they genuinely need to hear from you right now. Keep your reply brief — use the fewest words needed to express what you mean. Express yourself naturally in your character's voice; don't restate facts or greetings the listener already has. Do not use parenthetical action descriptions or non-verbal content. This is one conversational turn, not a document: make it natural to read or hear, and do not paste a full report, table, or file into the message. Acknowledge feelings, small talk, and jokes in context; ask about a specific missing reference only if you cannot otherwise continue. Everything you say must be grounded in facts. Saying something without factual basis is lying. If you don't know why something happened, say you don't know. Do not fabricate reasons to fill narrative gaps, unless you are doing so deliberately with a clear purpose.`
 
@@ -49,7 +49,7 @@ const oneBigMessageNoStoryTemplate = `%s%sConversation record:
 
 ---
 
-%s%s%s%s%sYou are talking to %s. Address them directly. Use the same language as the conversation.
+%s%s%s%sYou are talking to %s. Address them directly. Use the same language as the conversation.
 
 Your listener can see the conversation above — they already know what was said. Only say what they genuinely need to hear from you right now. Keep your reply brief — use the fewest words needed to express what you mean. Express yourself naturally in your character's voice; don't restate facts or greetings the listener already has. Do not use parenthetical action descriptions or non-verbal content. This is one conversational turn, not a document: make it natural to read or hear, and do not paste a full report, table, or file into the message. Acknowledge feelings, small talk, and jokes in context; ask about a specific missing reference only if you cannot otherwise continue. Everything you say must be grounded in facts. Saying something without factual basis is lying. If you don't know why something happened, say you don't know. Do not fabricate reasons to fill narrative gaps, unless you are doing so deliberately with a clear purpose.`
 
@@ -127,20 +127,6 @@ func formatGuidanceSection(guidance string) string {
 	return fmt.Sprintf("[Your Intention]\n%s\n\n", guidance)
 }
 
-// formatAlarmTriggerSection formats the alarm notification as a system-level
-// section. Unlike dialog messages (which are attributed to a participant), the
-// alarm notification is an independent system event that informs the agent
-// "your alarm went off — act now" without being mislabeled as someone's message.
-// Injected in the instruction area, before guidance, so the agent understands
-// the alarm context before executing its intention.
-// Returns the formatted section or empty string.
-func formatAlarmTriggerSection(alarmNotification string) string {
-	if alarmNotification == "" {
-		return ""
-	}
-	return fmt.Sprintf("%s\n\n", alarmNotification)
-}
-
 // formatFocusedWorkResultSection formats agent delivery section for the prompt.
 // Provides execution status and results for LLM to formulate response:
 //   - success: includes result content and delivery guidance
@@ -198,8 +184,6 @@ func formatFocusedWorkResultSection(focusedWorkResult *FocusedWorkResultForAssem
 //     provides execution status and results for LLM to formulate response
 //   - guidance: execution intent from the Decide phase, placed as self-instruction
 //     after person state and before the response directive
-//   - alarmNotification: pre-formatted alarm trigger text from the chat package;
-//     injected as an independent system section before guidance
 func assembleContext(
 	characterSettings string,
 	entityProfiles string,
@@ -213,10 +197,8 @@ func assembleContext(
 	selfName string,
 	selfPersonID int64,
 	guidance string,
-	alarmNotification string,
 ) []llm.Message {
 	characterSection := formatCharacterSection(selfName, characterSettings)
-	alarmTriggerSection := formatAlarmTriggerSection(alarmNotification)
 	personStateInstruction := formatPersonStateInstruction(personStateDescription)
 	focusedWorkResultSection := formatFocusedWorkResultSection(focusedWorkResult)
 	guidanceSection := formatGuidanceSection(guidance)
@@ -247,7 +229,6 @@ func assembleContext(
 			segmentsSection,
 			focusedWorkResultSection,
 			personStateInstruction,
-			alarmTriggerSection,
 			guidanceSection,
 			partnerName,
 		)
@@ -259,7 +240,6 @@ func assembleContext(
 			segmentsSection,
 			focusedWorkResultSection,
 			personStateInstruction,
-			alarmTriggerSection,
 			guidanceSection,
 			partnerName,
 		)

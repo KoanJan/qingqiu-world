@@ -118,7 +118,7 @@ flowchart TD
 
 ### `handleEvent` — unified event entry
 
-`handleEvent(ctx, event) bool` retains the existing Comprehend, Observation, Decide, and action behavior. Control-only `AlarmCreated` arms its scheduled record and returns without an Observation or Decision. The queue has already removed a normal event's buffer row before returning it; this method's boolean result is not a queue acknowledgement.
+`handleEvent(ctx, event) bool` retains the existing Comprehend, Observation, Decide, and action behavior. Control-only `AlarmCreated` arms its alarm record and returns without an Observation or Decision. The queue has already removed a normal event's buffer row before returning it; this method's boolean result is not a queue acknowledgement.
 
 ### Event handling flow
 
@@ -142,7 +142,7 @@ flowchart TD
    - `Chat`: launches `go executeChat(ctx, situation, chatPlan)` — lightweight goroutine, no Work created
    - `CreateTask`: `newWork(situation, workPlan)` creates a TaskWork, adds to `activeWorks`
    - `RouteTask` / `CancelTask`: sends directive via `guidanceCh` to an existing active TaskWork
-   - `CreateAlarm`: persists `ScheduledEvent` and registers alarm goroutine
+   - `CreateAlarm`: persists `Alarm` and registers alarm goroutine
 
 ### Event type routing
 
@@ -150,12 +150,13 @@ flowchart TD
 |---|---|---|
 | `NewPrivateChatMessage` | Another person sends a message | Energy check → Batch-skip check → Comprehend → record exact Observations → Situation → Decide → persist Decision, Actions, and read boundary → DeductEnergy → Execute |
 | `WorkCompleted` | Work finishes (Focus loop) | Energy check → Remove from activeWorks → Comprehend the result report → Situation → LLM Decide with recent experience and Work control attempts → DeductEnergy → Execute. Explicitly cancelled Work takes a fixed-rule empty Decision. |
-| `Scheduled` | Alarm fires | Session-bound alarm: rule-based Chat; standalone alarm: autonomous LLM Decide. A configured `send_message` alarm uses its direct delivery path. |
-| `AlarmCreated` | Pending scheduled record | AlarmRegistry registers goroutine → return; independent of normal delivery energy admission |
+| `Alarm` | Alarm fires | External Comprehend and LLM Decide with the original Event, current state and active Works. |
+| `AlarmCancelled` | A cancellation attempt ends | External Comprehend and LLM Decide with its observed outcome and originating Action. |
+| `AlarmCreated` | Pending alarm record | AlarmRegistry registers goroutine → return; independent of normal delivery energy admission |
 | `GroupChatJoined` / `GroupChatLeft` | Session membership changes | Fixed-rule empty Decision |
 | `SystemNotification` | World notification | Comprehend → Situation → LLM Decide |
 
-Fast-path (`Scheduled` + `ActionSendMessage`) bypasses Comprehend/Decide entirely and writes the pre-computed message directly. Per "Decide-phase-only" energy rule, fast-path and `AlarmCreated` do not deduct energy.
+Alarms only remind the Agent; they do not execute or send a prepared message. An accepted external Decision with Actions costs one energy point for the whole batch. Intentional silence costs none. `AlarmCreated` is control-only and does not deduct energy.
 
 ## Energy System
 
@@ -234,7 +235,7 @@ Subscription startup signals readiness immediately. Every successful retrieval s
 
 Startup and resubscription use a fresh cache and position to read the remaining database rows. Teardown cancels the subscription's periodic worker without closing a readiness channel that producers might still reference. No Runtime-owned replay list or persistent position is needed.
 
-Pending `scheduled_events` are the durable source for control-only alarm registration. Startup, `NotifyAlarmCreated`, and periodic checks request registration reads inside the queue. Its alarm cursor tracks progress within one scan round and resets when no later pending record remains. A subsequent notification or periodic check scans pending records again, allowing failed Runtime registration to retry within the same subscription. Ending a round does not immediately signal another round. Runtime's existing registry prevents duplicate timer creation; its alarm module still owns arming, firing, and cancellation.
+Pending `alarms` are the durable source for control-only alarm registration. Startup, `NotifyAlarmCreated`, and periodic checks request registration reads inside the queue. Its alarm cursor tracks progress within one scan round and resets when no later pending record remains. A subsequent notification or periodic check scans pending records again, allowing failed Runtime registration to retry within the same subscription. Ending a round does not immediately signal another round. Runtime's existing registry prevents duplicate timer creation; its alarm module still owns arming, firing, and cancellation.
 
 Development revision 3 merges equivalent historical buffer duplicates while retaining Session and Action context, then adds recipient/Event uniqueness and the Person/delivery-ID index. Conflicting duplicate payloads stop conversion rather than discard history. It does not synthesize deliveries for unrelated historical Events.
 
@@ -288,8 +289,7 @@ flowchart TD
     EventType -->|NewPrivateChatMessage| LLM["decideWithLLM<br/>LLM call → Chat / CreateTask / RouteTask / CancelTask"]
     EventType -->|ordinary WorkCompleted| WorkResult["decideWithLLM<br/>Focus report + Work control attempts"]
     EventType -->|explicitly cancelled WorkCompleted| Cancelled["fixed-rule empty Decision"]
-    EventType -->|session-bound Scheduled| RuleSched["rule-based → Chat"]
-    EventType -->|standalone Scheduled| AlarmDecide["autonomous LLM Decide"]
+    EventType -->|Alarm / AlarmCancelled| AlarmDecide["external LLM Decide"]
     EventType -->|SystemNotification and other LLM events| OtherLLM["decideWithLLM"]
     EventType -->|membership or control event| NoOp["fixed-rule empty Decision"]
 ```
@@ -302,7 +302,7 @@ flowchart TD
 | `CreateTask` | Start a new multi-step TaskWork with ReAct loop. | `newWork()` creates Work, starts goroutine via `go w.Run(ctx)`. |
 | `RouteTask` | Route to an existing active TaskWork. | Directive sent via `guidanceCh`. Only routes to TaskWork. |
 | `CancelTask` | Request an active TaskWork to stop. | Appealable — not forceful. Directive via `guidanceCh`. |
-| `CreateAlarm` | Set a future alarm. | Persists `ScheduledEvent`, registers alarm goroutine. |
+| `CreateAlarm` | Set a future alarm. | Persists `Alarm`, registers alarm goroutine. |
 
 ### ChatPlan — delivery target encoding
 
@@ -310,7 +310,7 @@ Chat actions carry a `ChatPlan` that encodes the delivery target:
 
 ```go
 type ChatPlan struct {
-    Guidance          string // Internal intention, first-person
+    Guidance          string // First-person intention plus the known facts needed to express it
     SessionID         int64  // >0: existing session; -1: new 1v1 session; 0: illegal
     RecipientPersonID int64  // Required when SessionID == -1
 }
@@ -423,18 +423,18 @@ Alarms implement the `CreateAlarm` action — the agent asks to be woken at a sp
 
 ```mermaid
 flowchart TD
-    Decide["Decide produces CreateAlarm<br/>with AlarmPlan"] --> Persist["Persist to scheduled_events<br/>status=pending"]
+    Decide["Decide produces CreateAlarm<br/>with AlarmPlan"] --> Persist["Persist to alarms<br/>status=pending"]
     Persist --> FireEvent["NotifyAlarmCreated(personID)<br/>queue reads pending registration"]
     FireEvent --> Runtime["Runtime creates alarm goroutine"]
     Runtime --> Wait["Goroutine sleeps until trigger_at"]
     Wait --> Recheck["Re-check DB status"]
-    Recheck -->|still pending| MarkTriggered["Commit status=triggered<br/>+ Scheduled Event + recipient row"]
+    Recheck -->|still pending| MarkTriggered["Commit status=triggered<br/>+ Alarm Event + recipient row"]
     Recheck -->|already triggered/expired| Skip["Skip (idempotent)"]
-    MarkTriggered --> PushEvent["Notify recipient<br/>Runtime retrieves Scheduled event"]
+    MarkTriggered --> PushEvent["Notify recipient<br/>Runtime retrieves Alarm event"]
 ```
 
 - Each alarm is a goroutine tracked in `alarmRegistry`.
-- On runtime restart, `recoverScheduledEvents` restores all pending alarms.
+- On runtime restart, `recoverAlarms` restores all pending alarms.
 - `AlarmCreated` events are handled before the energy check — they register the alarm goroutine and return immediately.
 
 ## Startup & Recovery
@@ -443,7 +443,7 @@ flowchart TD
 2. **Reset participant sessions**: all AI `participant_sessions` with `status=working` reset to `idle`.
 3. **Recover active works**: `recoverActiveWorks` marks running works as `Abandoned`, resets participant status.
 4. **Start agent runtimes**: one `agentRuntime` per `agent_config`. Each runtime calls `energy.RecoverEnergy(personID)` at construction.
-5. **Recover scheduled events**: `recoverScheduledEvents` restores pending alarms.
+5. **Recover scheduled events**: `recoverAlarms` restores pending alarms.
 6. **Read pending deliveries**: subscription startup signals `Ready`; Runtime retrieves one event at a time through `Next`, using the same path as normal delivery.
 
 ### Work recovery
@@ -473,3 +473,13 @@ flowchart LR
 ```
 
 The 10-second grace period allows in-progress TaskWorks to reach a natural stopping point. Chat goroutines are lightweight and complete quickly.
+
+### Alarm boundary and cancellation feedback
+
+An `Alarm` contains an owner, intended trigger time, reminder text, lifecycle status, and timestamps. It has no Session association or prepared message. Its origin follows the creating `CreateAlarm` ActionEffect through the Action and Decision to the original Event. Context identifies missing origin as unknown and checks observation and current access before offering a source conversation as a reply destination.
+
+Firing supplies the intended time, actual Event time, handling time, and delay. The reminder records an earlier intention; ordinary external Decide chooses any next action or silence. A selected Chat composes from its new Action intent. Startup converts both historical handling modes and persistent queued payloads before queue initialization, retaining IDs and historical links while discarding prepared sending instructions.
+
+Firing and cancellation serialize their pending-state transitions in database transactions. Only status `0` may become triggered `1` or cancelled `-1`. Firing commits its Event and recipient delivery with the state change. Cancellation commits a new cancellation effect, its outcome Event, the Action's completion, and recipient delivery together; it reports already cancelled, already triggered, or failure when appropriate. Only a new successful cancellation records a state-changing effect. Every attempt's result links to its cancellation Action.
+
+Actions in one Decision have no execution-order guarantee. Dependencies use separate decisions: submit prerequisite actions first, then decide further action after observing their outcomes. This uses the existing event loop; there is no separate sequential executor. Alarm and cancellation-result deliveries retain the existing recovery and model-failure policy: interrupted persistent deliveries retain Event identity; ended model-request failures are logged and are not reconstructed from missing Decisions.

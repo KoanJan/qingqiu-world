@@ -7,11 +7,12 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { validateChatResult } from "./chat_contract.ts";
 import { Result as ScheduleResult } from "./schedule-reminder-from-chat/scripts/case_contract.ts";
+import { Result as CancellationResult } from "./cancel-alarm-from-chat/scripts/case_contract.ts";
 import { Result as RelayResult } from "./relay-message-to-person/scripts/case_contract.ts";
 
 const S_DIR = path.dirname(fileURLToPath(import.meta.url));
 
-for (const name of ["schedule-reminder-from-chat", "relay-message-to-person"] as const) {
+for (const name of ["schedule-reminder-from-chat", "relay-message-to-person", "cancel-alarm-from-chat"] as const) {
   test(`${name}: final PASS requires matching capture, report, and evidence`, () => {
     const caseDir = path.join(S_DIR, name);
     const scenario = JSON.parse(readFileSync(path.join(caseDir, "scenario.json"), "utf8"));
@@ -53,6 +54,8 @@ for (const name of ["schedule-reminder-from-chat", "relay-message-to-person"] as
       };
       const validate = (value: unknown) => name === "relay-message-to-person"
         ? validateChatResult(value, runDir, scenario, caseDir, RelayResult)
+        : name === "cancel-alarm-from-chat"
+        ? validateChatResult(value,runDir,scenario,caseDir,CancellationResult)
         : validateChatResult(value, runDir, scenario, caseDir, ScheduleResult);
       assert.doesNotThrow(() => validate(result));
       writeFileSync(path.join(dataDir, "stop_monitor.json"), JSON.stringify({ reason: "timeout" }));

@@ -19,7 +19,6 @@ package chat
 
 import (
 	"context"
-	"fmt"
 
 	"qingqiu-world-server/internal/model"
 	"qingqiu-world-server/internal/service/agent"
@@ -162,22 +161,4 @@ type ChatContext struct {
 	FocusedWorkResult *focusedwork.FocusedWorkResult
 	// FocusContext carries runtime-selected handoffs and shared session notes.
 	FocusContext string
-}
-
-// formatAlarmNotification builds the alarm notification prompt section from
-// the Trigger data. Returns empty string when the trigger is not TriggerAlarm
-// or the Alarm sub-struct is nil.
-func formatAlarmNotification(t *Trigger) string {
-	if t == nil || t.Type != TriggerAlarm || t.Alarm == nil {
-		return ""
-	}
-	ref := ""
-	if t.Alarm.OriginalMessage != "" {
-		ref = fmt.Sprintf("\n\nOriginal message for reference: %s", t.Alarm.OriginalMessage)
-	}
-	return fmt.Sprintf(
-		"[ALARM NOTIFICATION] An alarm you set has just triggered. This is NOT a new request — you set this alarm yourself earlier. Take action now based on your self-reminder below.\n\nYour self-reminder: %s%s",
-		t.Alarm.SelfReminder,
-		ref,
-	)
 }

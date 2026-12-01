@@ -3,8 +3,10 @@ package eventqueue
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"qingqiu-world-server/internal/model"
+	"qingqiu-world-server/internal/service/world"
 )
 
 // ---------------------------------------------------------------------------
@@ -23,8 +25,8 @@ const (
 	EventTypeGroupChatLeft
 	// EventTypeSystemNotification represents a system-level notification.
 	EventTypeSystemNotification
-	// EventTypeScheduled represents a scheduled event (self-wake alarm) that has fired.
-	EventTypeScheduled
+	// EventTypeAlarm represents a scheduled event (self-wake alarm) that has fired.
+	EventTypeAlarm
 	// EventTypeWorkCompleted represents a Work (focused work/chat) completing execution.
 	EventTypeWorkCompleted
 	// EventTypeAlarmCreated represents a new scheduled alarm being created (by tool or recovery).
@@ -53,6 +55,8 @@ const (
 	EventTypeOwnedSpaceInspected
 	// EventTypeExecutionSlotAvailable reopens a previously recorded wait intention.
 	EventTypeExecutionSlotAvailable
+	// EventTypeAlarmCancelled is feedback to the cancelling Agent.
+	EventTypeAlarmCancelled
 )
 
 // AgentEvent represents an event that should be processed by an agent.
@@ -92,12 +96,19 @@ func (e AgentEvent) FormatDescription() string {
 			return ""
 		}
 		return fmt.Sprintf("[Private chat] \"%s\" talks to you: \"%s\"", p.SpeakerName, p.MessageContent)
-	case EventTypeScheduled:
-		p, ok := e.Payload.(*ScheduledEventPayload)
+	case EventTypeAlarm:
+		p, ok := e.Payload.(*AlarmPayload)
 		if !ok || p == nil {
-			return "[Scheduled alarm]"
+			return "[Alarm payload unavailable]"
 		}
-		return fmt.Sprintf("[Scheduled alarm] %s", p.Message)
+		now := world.Now()
+		return fmt.Sprintf("[Alarm] Reminder set earlier: %s\nIntended time: %s; triggered: %s; handling: %s; delay: %s", p.Reminder, world.FormatTime(p.TriggerAt), world.FormatTime(p.FiredAt), world.FormatTime(now), now.Sub(p.TriggerAt).Round(time.Second))
+	case EventTypeAlarmCancelled:
+		p, ok := e.Payload.(*AlarmCancelledPayload)
+		if !ok || p == nil {
+			return "[Alarm cancellation outcome unavailable]"
+		}
+		return fmt.Sprintf("[Alarm cancellation result] Alarm (alarm_id=%d): %s. %s", p.AlarmID, p.Outcome.Label(), p.Error)
 	case EventTypeWorkCompleted:
 		p, ok := e.Payload.(*WorkCompletedPayload)
 		if !ok || p == nil {
@@ -242,24 +253,19 @@ type NewMessagePayload struct {
 	SpeakerName    string // Display name of the message sender
 }
 
-// ScheduledEventPayload is the payload type for EventTypeScheduled events.
-// When a scheduled alarm fires, the agent receives this payload so it can
-// recall why it set the alarm and what to do.
-//
-// Scheduled events are transient triggers — they carry business context but
-// do NOT persist records in the messages table. Instead:
-//   - Message carries the agent's note to its future self, injected as
-//     supplementary context in the pipeline
-//   - Action determines whether the runtime takes the fast path (direct
-//     message) or the full pipeline path
-//   - ActionContent and ExpressionInstruction carry the LLM-authored message
-//     values for the fast path
-type ScheduledEventPayload struct {
-	ScheduledEventID      int64                      // ID of the ScheduledEvent record
-	Message               string                     // Agent's note to its future self when the alarm fires
-	Action                model.ScheduledEventAction // model.ScheduledEventAction* constant
-	ActionContent         string                     // Pre-computed message content for fast path (ActionSendMessage)
-	ExpressionInstruction string                     // Speech delivery instruction for fast path (ActionSendMessage)
+// AlarmPayload carries the earlier intention and its scheduled and actual times.
+type AlarmPayload struct {
+	AlarmID   int64
+	Reminder  string
+	TriggerAt time.Time
+	FiredAt   time.Time
+}
+
+// AlarmCancelledPayload records the outcome of one cancellation attempt.
+type AlarmCancelledPayload struct {
+	AlarmID int64
+	Outcome model.AlarmCancellationOutcome
+	Error   string
 }
 
 // WorkCompletedPayload is the payload type for EventTypeWorkCompleted events.
@@ -312,7 +318,7 @@ type OwnedSpaceInspectedPayload struct {
 // records and send this event. This avoids circular dependencies and keeps
 // goroutine lifecycle management centralized.
 type AlarmCreatedPayload struct {
-	ScheduledEventID int64 // ID of the newly created ScheduledEvent record
+	AlarmID int64 // ID of the newly created Alarm record
 }
 
 // BiographyPayload is the payload type for EventTypeBiography events.

@@ -29,7 +29,7 @@ func queueDB(t *testing.T) *gorm.DB {
 		t.Fatal(err)
 	}
 	sqlDB.SetMaxOpenConns(1)
-	if err := db.AutoMigrate(&model.Event{}, &model.AgentEventBuffer{}, &model.ScheduledEvent{}, &model.AgentObservation{}); err != nil {
+	if err := db.AutoMigrate(&model.Event{}, &model.AgentEventBuffer{}, &model.Alarm{}, &model.AgentObservation{}); err != nil {
 		t.Fatal(err)
 	}
 	previous := database.DB
@@ -369,7 +369,7 @@ func TestAlarmControlRecoveryAndPausedDelivery(t *testing.T) {
 	db := queueDB(t)
 	_, s := subscribeTest(t, 1)
 	s.SetPaused(true)
-	alarm := model.ScheduledEvent{PersonID: 1, Status: model.ScheduledEventStatusPending, TriggerAt: time.Now().Add(time.Hour)}
+	alarm := model.Alarm{PersonID: 1, Status: model.AlarmStatusPending, TriggerAt: time.Now().Add(time.Hour)}
 	if err := db.Create(&alarm).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +377,7 @@ func TestAlarmControlRecoveryAndPausedDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	e, err := s.Next(context.Background())
-	if err != nil || e == nil || e.Type != EventTypeAlarmCreated || e.Payload.(*AlarmCreatedPayload).ScheduledEventID != alarm.ID {
+	if err != nil || e == nil || e.Type != EventTypeAlarmCreated || e.Payload.(*AlarmCreatedPayload).AlarmID != alarm.ID {
 		t.Fatalf("control=%+v %v", e, err)
 	}
 	e, err = s.Next(context.Background())
@@ -448,7 +448,7 @@ func TestPeriodicCheckFindsCommittedDeliveryWithoutNotification(t *testing.T) {
 	if err := AppendTx(db, delivery(44), 1); err != nil {
 		t.Fatal(err)
 	}
-	alarm := model.ScheduledEvent{PersonID: 1, Status: model.ScheduledEventStatusPending, TriggerAt: time.Now().Add(time.Hour)}
+	alarm := model.Alarm{PersonID: 1, Status: model.AlarmStatusPending, TriggerAt: time.Now().Add(time.Hour)}
 	if err := db.Create(&alarm).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -458,7 +458,7 @@ func TestPeriodicCheckFindsCommittedDeliveryWithoutNotification(t *testing.T) {
 		t.Fatal("periodic recovery never signalled")
 	}
 	e, err := s.Next(context.Background())
-	if err != nil || e == nil || e.Type != EventTypeAlarmCreated || e.Payload.(*AlarmCreatedPayload).ScheduledEventID != alarm.ID {
+	if err != nil || e == nil || e.Type != EventTypeAlarmCreated || e.Payload.(*AlarmCreatedPayload).AlarmID != alarm.ID {
 		t.Fatalf("periodic control=%+v %v", e, err)
 	}
 	s.SetPaused(false)
@@ -498,7 +498,7 @@ func TestAlarmCreatedNotificationWakesPausedSubscription(t *testing.T) {
 	if event, err := s.Next(context.Background()); err != nil || event != nil {
 		t.Fatalf("initial control scan=%+v %v", event, err)
 	}
-	alarm := model.ScheduledEvent{PersonID: 1, Status: model.ScheduledEventStatusPending, TriggerAt: time.Now().Add(time.Hour)}
+	alarm := model.Alarm{PersonID: 1, Status: model.AlarmStatusPending, TriggerAt: time.Now().Add(time.Hour)}
 	if err := db.Create(&alarm).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -509,7 +509,7 @@ func TestAlarmCreatedNotificationWakesPausedSubscription(t *testing.T) {
 		t.Fatal("alarm creation did not wake paused subscription")
 	}
 	event, err := s.Next(context.Background())
-	if err != nil || event == nil || event.Type != EventTypeAlarmCreated || event.Payload.(*AlarmCreatedPayload).ScheduledEventID != alarm.ID {
+	if err != nil || event == nil || event.Type != EventTypeAlarmCreated || event.Payload.(*AlarmCreatedPayload).AlarmID != alarm.ID {
 		t.Fatalf("new control=%+v %v", event, err)
 	}
 	// Checking again must not register the same pending alarm repeatedly.

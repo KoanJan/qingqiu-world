@@ -11,8 +11,6 @@ const (
 	TriggerNone TriggerType = iota
 	// TriggerMessage indicates the pipeline was triggered by a normal chat message.
 	TriggerMessage
-	// TriggerAlarm indicates the pipeline was triggered by a scheduled alarm firing.
-	TriggerAlarm
 )
 
 // Trigger unifies the trigger source for the chat pipeline, replacing the
@@ -22,14 +20,5 @@ const (
 // loadMessages fills in DB-loaded data (original message content, etc.).
 type Trigger struct {
 	Type    TriggerType
-	Message *model.Message    // non-nil for TriggerMessage
-	Alarm   *TriggerAlarmData // non-nil for TriggerAlarm
-}
-
-// TriggerAlarmData carries the alarm notification information.
-// The alarm notification is injected into the prompt as an independent
-// system-level section, NOT attributed to any dialog participant.
-type TriggerAlarmData struct {
-	SelfReminder    string // Agent's self-reminder text (set by the alarm)
-	OriginalMessage string // Original user message text for reference (loaded by loadMessages)
+	Message *model.Message // non-nil for TriggerMessage
 }

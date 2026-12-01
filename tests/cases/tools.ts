@@ -51,6 +51,8 @@ export type Status = (typeof STATUSES)[number];
 export const EXIT_CODE: Record<Status, number> = { PASS: 0, FAIL: 1, ERROR: 2, INCONCLUSIVE: 3 };
 /** The process facts that scenario monitors may observe without owning the process. */
 export type ServerStatus = Readonly<Pick<ChildProcess, "exitCode" | "signalCode">>;
+/** Lifecycle capability for the isolated process owned by one case runner. */
+export type ServerLifecycle = ServerStatus & Pick<IsolatedServer, "start" | "stop" | "hasProcess">;
 export type CheckRecord = { name: string; passed: boolean; observed: unknown; expected: unknown };
 export type HttpCall = {
   method: string;

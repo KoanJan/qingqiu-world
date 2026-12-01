@@ -55,7 +55,7 @@ SELECT id, person_id FROM works WHERE session_id = ?`,
 		model.ActionEffectSelfHeldEvent,
 		model.ActionEffectWork, model.EventTypeWorkCompleted,
 		model.ActionEffectMessage, model.EventTypeMessage,
-		model.ActionEffectScheduledEvent, model.EventTypeScheduled,
+		model.ActionEffectAlarm, model.EventTypeAlarm,
 		model.ActionEffectJinshu, model.EventTypeJinshu, model.EventTypeJinshuSent,
 		model.ActionEffectWork,
 	)

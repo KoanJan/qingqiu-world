@@ -33,6 +33,11 @@ func energyCost(src SituationSource) energy.Cost {
 	return energy.CostPassive
 }
 
+// actionDependencyDescription applies the same dependency boundary to both Decide sources.
+const actionDependencyDescription = `
+Actions submitted in one batch have no execution-order guarantee, regardless of their list order or type. Each is still an intention: selecting or submitting it does not establish its outcome. An action whose content or correctness relies on another action's result is dependent on that result. Submit only the prerequisites from each dependency chain now; once their actual outcomes are known, decide whether and how to take the next actions. Independent actions may share a batch.
+`
+
 // decidePromptTemplate is the LLM prompt template for decision making.
 // Parameters: agent name, character, bio; current event, its origin and
 // comprehension; general subject, sessions, persons and resources; recall
@@ -42,6 +47,7 @@ func energyCost(src SituationSource) energy.Cost {
 // This template only adds the decision-specific instructions and concrete
 // energy parameters (the actual numbers, which are the rule's parameters
 // rather than its abstract description).
+
 const decidePromptTemplate = world.WorldDescriptions + `
 
 You are %s.
@@ -56,7 +62,7 @@ Your job is to decide how to handle incoming events.
 
 Energy parameters in this world:
 - You receive 100 energy points per day. Unused points carry over, up to a maximum of 200.
-- Each response costs 1 energy point.
+- A decision that takes one or more actions costs 1 energy point in total. Choosing no actions costs no energy.
 
 Letting your energy drop to zero is dangerous. You will lose all ability to perceive, reason about, or respond to anything — you become blind and silent to the world. No matter how urgent or important something is, you won't even know it happened until the next day.
 
@@ -73,7 +79,7 @@ IMPORTANT: Everything you state in background, reason, and guidance must be grou
 Action types (use the integer value for the "type" field):
 Type 14 (chat) — Send a chat message to a Person.
    - MUST include a "chat_plan" object with "guidance" and "session_id".
-   - guidance: Your internal intention — why you want to speak and what you want to accomplish, written in first-person. Keep it brief; the actual message will be generated separately.
+   - guidance: Your internal intention for this message in first person. Include the known facts and concrete details needed to express it accurately. Chat does not automatically inherit this decision's full context or recall results or the action's background and reason. Be concise while preserving necessary information; the final wording is generated separately.
    - session_id: The target session ID. Always provide a real session ID:
      * Use a positive session ID from your sessions list to send to an existing session.
      * Use -1 to create a new 1v1 session with a Person (set recipient_person_id from the contactable persons list below).
@@ -94,13 +100,10 @@ Type 3 (cancel_focused_work) — Stop an existing active work. Use when the even
    - Cancel interrupts further Focus iterations. A tool call already in progress may finish; the runtime records a cancellation handoff.
 
 Type 4 (create_alarm) — Set an alarm that will wake you at a future time. Setting an alarm is a world action, not a workspace operation.
-   - MUST include an "alarm_plan" object with "trigger_at" and "message".
+   - MUST include an "alarm_plan" object with "trigger_at" and "reminder".
    - trigger_at: Absolute future time in RFC3339 format with an explicit timezone offset (for example, 2026-06-09T23:10:00+08:00). Compute it from the current time shown below.
-   - message: instruction for your future self — what you should DO when the alarm fires. Write in first person as your own note to yourself (e.g., "I should check the new messages and reply"); never write it as a notification addressed to you. When the alarm fires this text is injected as your own context.
-   - action: "send_message" (fast path — instantly send action_content without LLM processing) or "full_pipeline" (default — full LLM processing).
-   - action_content: Required when action is "send_message" — the exact message to send.
-   - expression_instruction: Required when action is "send_message" — how the message should be expressed in speech.
-   - Use list_pending_alarms when you need to check what is already scheduled. Actions in one decision have no order; do not create and cancel the same alarm in one decision.
+   - reminder: your earlier intention to reconsider when this alarm fires. Write in first person as your own note to yourself (e.g., "I should check the new messages and reply"); never write it as a notification addressed to you. When the alarm fires this text is injected as your own context.
+   - Use list_pending_alarms when you need to check what is already scheduled.
 
 Type 5 (update_bio) — Update your own Bio (self-introduction displayed to others).
    - MUST include a "bio_update" object with "bio".
@@ -143,13 +146,13 @@ Type 11 (wait_for_execution_slot) — Preserve an intention when your single Foc
 
 Type 12 (manage_memo) — Write or change a private memo to your future self, across conversations and Works.
    - MUST include "memo_plan": operation 1=create, 2=revise, 3=set pinned, 4=archive, 5=restore.
-   - Create needs the full content and may set pinned. Other operations need an existing memo_id and its current revision from your reminders or recall_memo; revise also needs the complete replacement content. Set pinned uses the boolean pinned field.
+   - Create needs the full content and may set pinned. Other operations need an existing memo_id and its current revision from your pinned memos or recall_memo; revise also needs the complete replacement content. Set pinned uses the boolean pinned field.
    - A memo preserves what you choose to remember; it does not schedule a wake-up or prove that an intention was fulfilled. Use create_alarm separately for a timed reminder. Do not copy every message into a memo automatically.
    - Actions in one decision have no order. Choose at most one change to the same memo in this decision.
 
 Type 13 (cancel_alarm) — Cancel one of your alarms that is still pending.
    - MUST include "cancel_alarm_plan" with a positive "alarm_id" from list_pending_alarms.
-   - A fired or already cancelled alarm cannot be cancelled. Cancellation is recorded only if it wins the race with firing. Do not claim in a sibling chat that cancellation already succeeded.
+   - A result Event reports newly cancelled, already cancelled, already triggered, or failed, and identifies this cancellation attempt.
 
 Important: "Active works" only includes works currently running. If the event refers to something that was done previously (e.g., "stop the service you started", "check the thing you did earlier"), that previous work has already finished — treat it as a NEW request. Start a new FocusedWork only if the new request meets the FocusedWork criteria above; otherwise reply directly or inspect bounded metadata first.
 
@@ -189,6 +192,7 @@ Memory tools:
 Time and energy:
 %s
 
+` + actionDependencyDescription + `
 Write background, guidance, reason, and plan in the same language as the event content.`
 
 // heartbeatPromptTemplate is the LLM prompt template for the autonomous
@@ -246,19 +250,16 @@ If you decide to act, you have these kinds of action available:
 
 Type 14 (chat) — Chat: compose and send a message to another Person.
    - MUST include a "chat_plan" object with "guidance".
-   - guidance: Your internal intention, written in first-person as your own thought.
+   - guidance: Your internal intention for this message in first person. Include the known facts and concrete details needed to express it accurately. Chat does not automatically inherit this decision's full context or recall results or the action's background and reason. Be concise while preserving necessary information; the final wording is generated separately.
    - session_id controls where the message goes:
      * positive value: send to an existing session you participate in. Use an ID from your session list below.
      * -1: create a new 1v1 session with a Person (set recipient_person_id from contactable persons below).
      * 0 is an illegal value — always provide a positive session_id or -1.
 
 Type 4 (create_alarm) — Set an alarm that will wake you at a future time.
-   - MUST include an "alarm_plan" object with "trigger_at" and "message".
+   - MUST include an "alarm_plan" object with "trigger_at" and "reminder".
    - trigger_at: Absolute future time in RFC3339 format with an explicit timezone offset (for example, 2026-06-09T23:10:00+08:00). Compute it from the current time shown below.
-   - message: instruction for your future self — what you should DO when the alarm fires. Write in first person as your own note to yourself (e.g., "I should check the new messages and reply"); never write it as a notification addressed to you. When the alarm fires this text is injected as your own context.
-   - action: "send_message" (fast path — instantly send action_content) or "full_pipeline" (default — full LLM processing).
-   - action_content: Required when action is "send_message" — the exact message to send.
-   - expression_instruction: Required when action is "send_message" — how the message should be expressed in speech.
+   - reminder: your earlier intention to reconsider when this alarm fires. Write in first person as your own note to yourself (e.g., "I should check the new messages and reply"); never write it as a notification addressed to you. When the alarm fires this text is injected as your own context.
    - Use list_pending_alarms to inspect existing alarms before creating another when the current schedule matters.
 
 Type 5 (update_bio) — Update your own Bio (self-introduction that others see).
@@ -289,13 +290,13 @@ Type 11 (wait_for_execution_slot) — Preserve an intention while Focus or Priva
 
 Type 12 (manage_memo) — Write or change a private memo to your future self without needing an incoming event.
    - MUST include "memo_plan": operation 1=create, 2=revise, 3=set pinned, 4=archive, 5=restore.
-   - Create needs the full content and may set pinned. Other operations need an existing memo_id and its current revision from your reminders or recall_memo; revise also needs the complete replacement content. Set pinned uses the boolean pinned field.
+   - Create needs the full content and may set pinned. Other operations need an existing memo_id and its current revision from your pinned memos or recall_memo; revise also needs the complete replacement content. Set pinned uses the boolean pinned field.
    - A memo is not a timed alarm or proof that an intention was fulfilled. Keep one only when you have something worth retaining for later.
    - Actions in one decision have no order. Choose at most one change to the same memo in this decision.
 
 Type 13 (cancel_alarm) — Cancel one of your alarms that is still pending.
    - MUST include "cancel_alarm_plan" with a positive "alarm_id" from list_pending_alarms.
-   - A fired or already cancelled alarm cannot be cancelled. Actions in one decision have no order.
+   - A result Event reports newly cancelled, already cancelled, already triggered, or failed, and identifies this cancellation attempt.
 
 You may return multiple actions (e.g., begin a conversation AND update your bio). Each is independent.
 
@@ -318,6 +319,7 @@ Memory tools:
 Time and energy:
 %s
 
+` + actionDependencyDescription + `
 Write background, guidance, and plan in the same language you would use to speak.`
 
 // DecisionResult is the output of the Decide phase.
@@ -329,7 +331,7 @@ Write background, guidance, and plan in the same language you would use to speak
 // Action keeps these thoughts as its only readable record.
 type DecisionResult struct {
 	Thoughts string          `json:"thoughts" jsonschema:"description=Your reasoning process: why you chose these actions,required"`
-	Actions  []action.Action `json:"actions" jsonschema:"description=List of actions to take. Each action is independent and self-contained.,required"`
+	Actions  []action.Action `json:"actions" jsonschema:"description=List of independent actions to take now. No execution order is guaranteed. Omit dependent actions until their prerequisite outcomes are known.,required"`
 	Accepted bool            `json:"-"` // True only when Decide produced a valid result, including intentional silence.
 }
 
@@ -364,60 +366,8 @@ func Decide(ctx context.Context, situation *Situation, personID int64, activeWor
 	case eventqueue.EventTypeGroupChatLeft:
 		applogger.Info("Decision made (rule-based)", "person_id", personID, "reason", "non-message event")
 		return DecisionResult{Accepted: true}
-	case eventqueue.EventTypeScheduled:
-		// A session-anchored alarm (session_id > 0) replies in its origin
-		// session via the rule-based chat path below. A standalone alarm
-		// (session_id == 0) — e.g. one the agent set for itself during a
-		// heartbeat — is a pure self-reminder: the agent wakes up and gets a
-		// full autonomous decision opportunity, exactly like a heartbeat. It
-		// may start a conversation, act in any of its sessions, or do nothing
-		// at all. Routing it to executeChat with session_id=0 would silently
-		// drop the alarm (executeChat rejects a zero session).
-		if event.SessionID == 0 {
-			applogger.Info("Decision made (autonomous)", "person_id", personID, "reason", "standalone alarm")
-			description := buildHeartbeatDescription(personID)
-			if p, ok := event.Payload.(*eventqueue.ScheduledEventPayload); ok && p != nil && p.Message != "" {
-				description += "\n\nYour alarm just went off. The reminder you left for yourself:\n" + p.Message
-			}
-			// Energy mirrors the heartbeat path: Recovery is idempotent and
-			// handleEvent has already checked the passive threshold above.
-			state, err := energy.RecoverEnergy(personID)
-			if err != nil {
-				applogger.Error("standalone alarm: energy recovery failed",
-					"person_id", personID, "error", err)
-				return DecisionResult{}
-			}
-			// ActiveWorksSummary stays empty, same as handleHeartbeat.
-			alarmSituation := buildHeartbeatSituation(description, state.Energy, "")
-			return decideHeartbeat(ctx, alarmSituation, personID, activeWorks)
-		}
-		applogger.Info("Decision made (rule-based)", "person_id", personID, "action", action.Chat, "reason", "scheduled event")
-		plan := &action.ChatPlan{
-			Guidance:  "I should respond to my alarm — this is a self-reminder I set earlier",
-			SessionID: event.SessionID,
-		}
-		// Fast path: a send_message alarm carries pre-computed content that is
-		// committed directly, skipping the LLM chat pipeline.
-		if p, ok := event.Payload.(*eventqueue.ScheduledEventPayload); ok && p != nil &&
-			p.Action == model.ScheduledEventActionSendMessage {
-			if strings.TrimSpace(p.ActionContent) == "" || strings.TrimSpace(p.ExpressionInstruction) == "" {
-				applogger.Error("scheduled send_message is missing content or expression instruction",
-					"scheduled_event_id", p.ScheduledEventID,
-				)
-				return DecisionResult{}
-			}
-			plan.Content = p.ActionContent
-			plan.ExpressionInstruction = p.ExpressionInstruction
-		}
-		return DecisionResult{
-			Accepted: true,
-			Actions: []action.Action{
-				{
-					Type:     action.Chat,
-					ChatPlan: plan,
-				},
-			},
-		}
+	case eventqueue.EventTypeAlarm, eventqueue.EventTypeAlarmCancelled:
+		return decideWithLLM(ctx, situation, personID, activeWorks)
 	case eventqueue.EventTypeAlarmCreated:
 		// Control-plane event: the runtime already registered the waiting
 		// goroutine as a side effect before entering the pipeline. There is
@@ -547,6 +497,9 @@ func decideWithLLM(ctx context.Context, situation *Situation, personID int64, ac
 		}
 	}
 	triggerContext := buildTriggerContext(event)
+	if event.Type == eventqueue.EventTypeAlarm {
+		triggerContext += "\n" + alarmOriginContext(ctx, personID, event)
+	}
 	if event.Type == eventqueue.EventTypeNewPrivateChatMessage && event.SessionID > 0 {
 		triggerContext += fmt.Sprintf("\nThis message came from the current conversation (session_id=%d). Use this ID if you reply here.\n", event.SessionID)
 	}
@@ -903,7 +856,7 @@ func isValidStartFocusedWorkAction(dec action.Action) bool {
 }
 
 // isValidCreateAlarmAction checks whether a create_alarm action has a valid
-// AlarmPlan with the required trigger_at and message fields.
+// AlarmPlan with the required trigger_at and reminder fields.
 func isValidCreateAlarmAction(dec action.Action) bool {
 	if dec.AlarmPlan == nil {
 		applogger.Error("Decision create_alarm: missing alarm_plan, skipping")
@@ -917,20 +870,9 @@ func isValidCreateAlarmAction(dec action.Action) bool {
 		applogger.Error("Decision create_alarm: trigger_at must be RFC3339 with an offset", "error", err)
 		return false
 	}
-	if dec.AlarmPlan.Message == "" {
-		applogger.Error("Decision create_alarm: missing message, skipping")
+	if strings.TrimSpace(dec.AlarmPlan.Reminder) == "" {
+		applogger.Error("Decision create_alarm: missing reminder, skipping")
 		return false
-	}
-	// send_message commits both fields directly without another LLM call.
-	if dec.AlarmPlan.Action == "send_message" {
-		if strings.TrimSpace(dec.AlarmPlan.ActionContent) == "" {
-			applogger.Error("Decision create_alarm: 'send_message' action requires action_content, skipping")
-			return false
-		}
-		if strings.TrimSpace(dec.AlarmPlan.ExpressionInstruction) == "" {
-			applogger.Error("Decision create_alarm: 'send_message' action requires expression_instruction, skipping")
-			return false
-		}
 	}
 	return true
 }

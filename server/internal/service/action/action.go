@@ -73,7 +73,7 @@ const (
 // cannot silently overwrite a more recent update.
 type MemoPlan struct {
 	Operation model.MemoOperation `json:"operation" jsonschema:"description=1 create; 2 revise; 3 set pinned; 4 archive; 5 restore.,required"`
-	MemoID    int64               `json:"memo_id,omitempty" jsonschema:"description=Existing memo ID from your pinned reminders or recall_memo; omit for create"`
+	MemoID    int64               `json:"memo_id,omitempty" jsonschema:"description=Existing memo ID from your pinned memos or recall_memo; omit for create"`
 	Revision  int64               `json:"revision,omitempty" jsonschema:"description=Current revision of the existing memo; omit for create"`
 	Content   string              `json:"content,omitempty" jsonschema:"description=Full text you want to keep for create or revise; at most 8192 UTF-8 bytes"`
 	Pinned    *bool               `json:"pinned,omitempty" jsonschema:"description=For create or set pinned: explicitly true or false; required for set pinned"`
@@ -142,15 +142,11 @@ type OwnedSpaceInspectionPlan struct {
 //   - SessionID == 0 is always invalid — it is the Go zero value and
 //     indistinguishable from a missing field in the LLM's JSON output.
 type ChatPlan struct {
-	Guidance          string `json:"guidance" jsonschema:"description=Your internal intention, written in first-person as your own thought: what you plan to say. Write as if you are thinking to yourself.,required"`
+	// Guidance preserves the facts needed to express the intention because the
+	// message generator does not receive the full decision context.
+	Guidance          string `json:"guidance" jsonschema:"description=Your internal intention for this message in first person. Include the known facts and concrete details needed to express it accurately. Chat does not automatically inherit this decision's full context or recall results or the action's background and reason. Be concise while preserving necessary information; the final wording is generated separately.,required"`
 	SessionID         int64  `json:"session_id,omitempty" jsonschema:"description=Target session ID. Use a positive session ID from your sessions list to send to an existing session. Use -1 to create a new 1v1 session with recipient_person_id. 0 is invalid — always provide a real session ID or -1.,required"`
 	RecipientPersonID int64  `json:"recipient_person_id,omitempty" jsonschema:"description=When session_id is -1: the person ID to start a new 1v1 conversation with."`
-
-	// Content and ExpressionInstruction carry the LLM-authored values persisted
-	// by a scheduled send_message event. The rule-based Decide branch restores
-	// them without another LLM call, so they are excluded from this JSON schema.
-	Content               string `json:"-"`
-	ExpressionInstruction string `json:"-"`
 }
 
 // UseNewSession reports whether this plan requests creating a new 1v1 session
@@ -168,17 +164,10 @@ type WorkGuidance struct {
 	Guidance     string `json:"guidance" jsonschema:"description=What I want the target work to do now. Written in first-person as my own intention.,required"`
 }
 
-// AlarmPlan describes a self-wake alarm to be created as a top-level Action.
-//
-// The LLM supplies the future action, including both final message content and
-// its speech expression instruction for the direct send_message path. The
-// runtime persists these values until the alarm fires.
+// AlarmPlan records an intention to reconsider at a future instant.
 type AlarmPlan struct {
-	TriggerAt             string `json:"trigger_at" jsonschema:"description=Absolute future time in RFC3339 format with an explicit timezone offset. Example: '2026-06-09T23:10:00+08:00'. Compute it from the current world time shown in the context.,required"`
-	Message               string `json:"message" jsonschema:"description=Instruction for your future self when the alarm fires — what you should DO. Write in first person as your own note to yourself (e.g. 'I should check the new messages and reply'); never write it as a notification addressed to you. This text is injected as your own context when the alarm fires. Always required as a fallback even when using send_message action.,required"`
-	Action                string `json:"action,omitempty" jsonschema:"description=How to handle the alarm when it fires. 'send_message': instantly send action_content without any LLM processing (fast path, best for simple reminders). 'full_pipeline': go through the full LLM pipeline (needed for complex actions). Default is 'full_pipeline' if omitted.,enum=send_message,enum=full_pipeline"`
-	ActionContent         string `json:"action_content,omitempty" jsonschema:"description=The exact message to send when the alarm fires. Only used when action is 'send_message'. This message is delivered instantly without any LLM processing, so write it as the final message that will be seen."`
-	ExpressionInstruction string `json:"expression_instruction,omitempty" jsonschema:"description=How to express action_content in speech. Required when action is 'send_message'; write a non-empty natural-language delivery instruction."`
+	TriggerAt string `json:"trigger_at" jsonschema:"description=Absolute future time in RFC3339 format with an explicit timezone offset.,required"`
+	Reminder  string `json:"reminder" jsonschema:"description=Your own note about what to reconsider when this reminder arrives. Write in first person.,required"`
 }
 
 // CancelAlarmPlan identifies one pending alarm previously returned by the

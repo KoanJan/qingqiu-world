@@ -24,7 +24,7 @@ func TestSoftDeletionPreservesSharedExperience(t *testing.T) {
 	if err := db.AutoMigrate(
 		&model.Person{}, &model.AgentConfig{}, &model.Session{}, &model.ParticipantSession{},
 		&model.Message{}, &model.SpeechRenderHistory{}, &model.Work{}, &model.Interaction{},
-		&model.AgentNarrative{}, &model.Summary{}, &model.FocusHandoff{}, &model.ScheduledEvent{},
+		&model.AgentNarrative{}, &model.Summary{}, &model.FocusHandoff{}, &model.Alarm{},
 		&model.AgentObservation{}, &model.EntityProfile{}, &model.AgentBiography{}, &model.AgentVoice{},
 		&model.PSDigest{}, &model.Event{}, &model.EventVector{}, &model.AgentEventBuffer{},
 		&model.MemoryTerm{}, &model.Decision{}, &model.Action{}, &model.ActionEffect{}, &model.KBAccess{},

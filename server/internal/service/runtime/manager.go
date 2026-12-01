@@ -226,7 +226,7 @@ func Start(publisher notification.Publisher) {
 	// Recover scheduled events that were orphaned by the previous shutdown.
 	// Must be called after all agent runtimes have started so that recovered
 	// events can be read by their subscriptions.
-	recoverScheduledEvents()
+	recoverAlarms()
 }
 
 // SendNewMessageEvent records a memory event for a user message and dispatches

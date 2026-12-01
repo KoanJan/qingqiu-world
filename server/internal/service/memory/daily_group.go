@@ -90,7 +90,7 @@ func dailyGroupTypeForEvent(event model.Event) (model.DailyMemoryGroupType, bool
 		return model.DailyMemoryGroupJinshu, true
 	case model.EventTypeWorkCompleted:
 		return model.DailyMemoryGroupWork, true
-	case model.EventTypeScheduled:
+	case model.EventTypeAlarm:
 		return model.DailyMemoryGroupReminder, true
 	case model.EventTypeSystemNotification:
 		return model.DailyMemoryGroupSystemNotice, true
@@ -111,7 +111,7 @@ func dailyIsActionFeedback(eventType model.EventType) bool {
 	switch eventType {
 	case model.EventTypeJinshuSent, model.EventTypeJinshuListed,
 		model.EventTypeJinshuSentListed, model.EventTypeOwnedSpaceInspected,
-		model.EventTypeExecutionSlotAvailable:
+		model.EventTypeExecutionSlotAvailable, model.EventTypeAlarmCancelled:
 		return true
 	default:
 		return false
@@ -886,14 +886,14 @@ func describeDailyActionEffect(ctx context.Context, personID int64, effect model
 			return "", fmt.Errorf("daily action %d message effect %d: %w", effect.ActionID, effect.ID, err)
 		}
 		return fmt.Sprintf("At %s, you sent %q.", dailyClock(message.CreatedAt), message.Content), nil
-	case model.ActionEffectScheduledEvent:
-		var scheduled model.ScheduledEvent
+	case model.ActionEffectAlarm:
+		var scheduled model.Alarm
 		if err := database.DB.WithContext(ctx).Where("id = ? AND person_id = ?", effect.EffectID, personID).Take(&scheduled).Error; err != nil {
 			return "", fmt.Errorf("daily action %d scheduled effect %d: %w", effect.ActionID, effect.ID, err)
 		}
 		return fmt.Sprintf("At %s, you set a reminder for %s.", at, scheduled.TriggerAt.In(world.Timezone()).Format(time.RFC3339)), nil
-	case model.ActionEffectScheduledEventCancellation:
-		var scheduled model.ScheduledEvent
+	case model.ActionEffectAlarmCancellation:
+		var scheduled model.Alarm
 		if err := database.DB.WithContext(ctx).Where("id = ? AND person_id = ?", effect.EffectID, personID).Take(&scheduled).Error; err != nil {
 			return "", fmt.Errorf("daily action %d cancelled alarm effect %d: %w", effect.ActionID, effect.ID, err)
 		}
@@ -1005,6 +1005,12 @@ func describeDailyFeedbackEffect(ctx context.Context, effect model.ActionEffect)
 			return fmt.Sprintf("At %s, you inspected %q and it showed nothing.", at, payload.Scope), nil
 		}
 		return fmt.Sprintf("At %s, you inspected %q; it showed: %s", at, payload.Scope, payload.Result), nil
+	case model.EventTypeAlarmCancelled:
+		text, err := alarmCancellationText(event)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("At %s, %s", at, text), nil
 	case model.EventTypeExecutionSlotAvailable:
 		// A reopened waiting slot is runtime routing, not a recalled experience.
 		// The decision it triggers is still kept with the waiting Action's group.

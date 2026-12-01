@@ -30,6 +30,10 @@ func eventSourceContentContext(ctx context.Context, event model.Event) (string, 
 		if event.EventType == model.EventTypeSystemNotification {
 			return systemNotificationText(event), event.CreatedAt, nil
 		}
+		if event.EventType == model.EventTypeAlarmCancelled {
+			text, err := alarmCancellationText(event)
+			return text, event.CreatedAt, err
+		}
 		return event.PayloadJSON, event.CreatedAt, nil
 	}
 	switch event.EventType {
@@ -77,12 +81,12 @@ func eventSourceContentContext(ctx context.Context, event model.Event) (string, 
 			return "", time.Time{}, err
 		}
 		return "Private-space digest: " + row.Digest, event.CreatedAt, nil
-	case model.EventTypeScheduled:
-		var row model.ScheduledEvent
+	case model.EventTypeAlarm:
+		var row model.Alarm
 		if err := database.DB.WithContext(ctx).First(&row, event.RefID).Error; err != nil {
 			return "", time.Time{}, err
 		}
-		return "Your scheduled reminder fired: " + row.Message, event.CreatedAt, nil
+		return fmt.Sprintf("Your earlier reminder %q was intended for %s and triggered at %s.", row.Reminder, world.FormatTime(row.TriggerAt), world.FormatTime(event.CreatedAt)), event.CreatedAt, nil
 	default:
 		return "", time.Time{}, fmt.Errorf("unsupported referenced event type %d", event.EventType)
 	}
@@ -138,7 +142,7 @@ func presentedEventContent(ctx context.Context, observerID int64, event model.Ev
 		if err != nil {
 			return "", time.Time{}, err
 		}
-		if event.EventType == model.EventTypeSystemNotification {
+		if event.EventType == model.EventTypeSystemNotification || event.EventType == model.EventTypeAlarmCancelled {
 			return content, occurred, nil
 		}
 		return "(recorded JSON payload) " + content, occurred, nil
@@ -320,7 +324,7 @@ func dailyObservedEvent(ctx context.Context, personID int64, ownerName string, a
 		}
 		return fmt.Sprintf("%s [%s] said: %q", speaker, dailyClock(message.CreatedAt), message.Content), nil
 	}
-	if event.EventType == model.EventTypeScheduled {
+	if event.EventType == model.EventTypeAlarm {
 		return fmt.Sprintf("[%s] A reminder you had set for yourself went off.", dailyClock(at)), nil
 	}
 	if event.EventType == model.EventTypeSystemNotification {
@@ -386,8 +390,8 @@ func canReadEvent(ctx context.Context, personID int64, event model.Event) (bool,
 			return false, err
 		}
 		return row.PersonID == personID, nil
-	case model.EventTypeScheduled:
-		var row model.ScheduledEvent
+	case model.EventTypeAlarm:
+		var row model.Alarm
 		if err := database.DB.WithContext(ctx).First(&row, event.RefID).Error; err != nil {
 			return false, err
 		}
@@ -578,8 +582,8 @@ func eventTypeName(t model.EventType) string {
 		return "work completion"
 	case model.EventTypePSDigest:
 		return "private-space digest"
-	case model.EventTypeScheduled:
-		return "scheduled alarm"
+	case model.EventTypeAlarm:
+		return "alarm"
 	case model.EventTypeJinshuListed:
 		return "received-jinshu list"
 	case model.EventTypeJinshuSent:
@@ -590,6 +594,8 @@ func eventTypeName(t model.EventType) string {
 		return "owned-space inspection"
 	case model.EventTypeExecutionSlotAvailable:
 		return "execution slot available"
+	case model.EventTypeAlarmCancelled:
+		return "alarm cancellation result"
 	case model.EventTypeSystemNotification:
 		return "system notification"
 	default:
@@ -604,9 +610,9 @@ func effectTypeName(t model.ActionEffectType) string {
 		return "work"
 	case model.ActionEffectMessage:
 		return "message"
-	case model.ActionEffectScheduledEvent:
-		return "scheduled alarm"
-	case model.ActionEffectScheduledEventCancellation:
+	case model.ActionEffectAlarm:
+		return "alarm"
+	case model.ActionEffectAlarmCancellation:
 		return "cancelled alarm"
 	case model.ActionEffectJinshu:
 		return "jinshu"
@@ -633,8 +639,8 @@ func effectTargetIDName(t model.ActionEffectType) string {
 		return "work_id"
 	case model.ActionEffectMessage:
 		return "message_id"
-	case model.ActionEffectScheduledEvent, model.ActionEffectScheduledEventCancellation:
-		return "scheduled_event_id"
+	case model.ActionEffectAlarm, model.ActionEffectAlarmCancellation:
+		return "alarm_id"
 	case model.ActionEffectJinshu:
 		return "jinshu_id"
 	case model.ActionEffectSelfHeldEvent:
@@ -666,4 +672,18 @@ func handoffStatusName(s model.FocusHandoffStatus) string {
 	default:
 		return "unknown"
 	}
+}
+
+// alarmCancellationText presents a persisted outcome consistently in recall
+// and daily experience. An attempt is distinct from an actual state change.
+func alarmCancellationText(event model.Event) (string, error) {
+	var payload struct {
+		AlarmID int64
+		Outcome model.AlarmCancellationOutcome
+		Error   string
+	}
+	if err := json.Unmarshal([]byte(event.PayloadJSON), &payload); err != nil {
+		return "", fmt.Errorf("decode alarm cancellation event %d: %w", event.ID, err)
+	}
+	return fmt.Sprintf("Alarm cancellation result (alarm_id=%d): %s. %s", payload.AlarmID, payload.Outcome.Label(), payload.Error), nil
 }

@@ -18,13 +18,16 @@ import (
 
 func deliveryDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "producer.db")), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	// Match production locking; race tests may use multiple connections without
+	// deferred read snapshots turning ordinary write contention into SQLITE_BUSY.
+	dsn := filepath.Join(t.TempDir(), "producer.db") + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_txlock=immediate"
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	sqlDB, _ := db.DB()
 	sqlDB.SetMaxOpenConns(1)
-	if err := db.AutoMigrate(&model.Person{}, &model.Session{}, &model.ParticipantSession{}, &model.Message{}, &model.Event{}, &model.AgentEventBuffer{}, &model.AgentObservation{}, &model.ScheduledEvent{}, &model.Decision{}, &model.Action{}, &model.ActionEffect{}, &model.MemoryTerm{}); err != nil {
+	if err := db.AutoMigrate(&model.Person{}, &model.Session{}, &model.ParticipantSession{}, &model.Message{}, &model.Event{}, &model.AgentEventBuffer{}, &model.AgentObservation{}, &model.Alarm{}, &model.Decision{}, &model.Action{}, &model.ActionEffect{}, &model.MemoryTerm{}); err != nil {
 		t.Fatal(err)
 	}
 	old := database.DB
@@ -94,19 +97,19 @@ func TestUserMessagePersistsAtomicIntendedRecipients(t *testing.T) {
 // retry commits status, Event, and buffer together without creating duplicates.
 func TestAlarmFiringCommitsStatusEventAndDeliveryTogether(t *testing.T) {
 	db := deliveryDB(t)
-	alarm := model.ScheduledEvent{PersonID: 2, SessionID: 9, Message: "Reminder", TriggerAt: time.Now(), Status: model.ScheduledEventStatusPending, Action: model.ScheduledEventActionSendMessage, ActionContent: "Prepared message"}
+	alarm := model.Alarm{PersonID: 2, Reminder: "Reminder", TriggerAt: time.Now(), Status: model.AlarmStatusPending}
 	if err := db.Create(&alarm).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Exec(`CREATE TRIGGER fail_delivery BEFORE INSERT ON agent_event_buffers BEGIN SELECT RAISE(ABORT,'fail delivery'); END`).Error; err != nil {
 		t.Fatal(err)
 	}
-	fireScheduledEvent(&alarm)
-	var saved model.ScheduledEvent
+	fireAlarm(&alarm)
+	var saved model.Alarm
 	if err := db.First(&saved, alarm.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if saved.Status != model.ScheduledEventStatusPending {
+	if saved.Status != model.AlarmStatusPending {
 		t.Fatal("failed delivery marked alarm triggered")
 	}
 	var n int64
@@ -119,12 +122,12 @@ func TestAlarmFiringCommitsStatusEventAndDeliveryTogether(t *testing.T) {
 	if err := db.Exec("DROP TRIGGER fail_delivery").Error; err != nil {
 		t.Fatal(err)
 	}
-	fireScheduledEvent(&alarm)
-	fireScheduledEvent(&alarm)
+	fireAlarm(&alarm)
+	fireAlarm(&alarm)
 	if err := db.First(&saved, alarm.ID).Error; err != nil {
 		t.Fatal(err)
 	}
-	if saved.Status != model.ScheduledEventStatusTriggered {
+	if saved.Status != model.AlarmStatusTriggered {
 		t.Fatal("alarm did not trigger")
 	}
 	var rows []model.AgentEventBuffer
@@ -135,7 +138,7 @@ func TestAlarmFiringCommitsStatusEventAndDeliveryTogether(t *testing.T) {
 		t.Fatalf("alarm deliveries=%d", len(rows))
 	}
 	event, err := eventqueue.Deserialize(rows[0])
-	if err != nil || event.SessionID != 9 || event.Payload.(*eventqueue.ScheduledEventPayload).ActionContent != "Prepared message" {
+	if err != nil || event.SessionID != 0 || event.Payload.(*eventqueue.AlarmPayload).Reminder != "Reminder" {
 		t.Fatalf("alarm context=%+v %v", event, err)
 	}
 	if err := db.Model(&model.Event{}).Count(&n).Error; err != nil {

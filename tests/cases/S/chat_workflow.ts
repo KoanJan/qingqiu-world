@@ -5,7 +5,7 @@
  * evidence tables; this module turns them into the shared runner interface.
  */
 import { readSqlite } from "../tools.ts";
-import type { RunRecord, ServerStatus } from "../tools.ts";
+import type { RunRecord, ServerLifecycle } from "../tools.ts";
 import { validateChatResult, loadChatScenario } from "./chat_contract.ts";
 import type { ChatResult, ChatResultModel, ChatScenario, ChatScenarioModel } from "./chat_contract.ts";
 import { readSessionArtifact, readTables } from "./product_api.ts";
@@ -41,7 +41,7 @@ export type ChatWorkflowConfig<S extends ChatScenario, T extends ChatResult> = {
   /** Build the case's starting product state before sending its test request. */
   prepareData(base: string, llmId: number, scenario: S): Promise<void>;
   /** Trigger the request and capture the resulting product behavior. */
-  executeTest(base: string, scenario: S, record: RunRecord, server: ServerStatus): Promise<void>;
+  executeTest(base: string, scenario: S, record: RunRecord, server: ServerLifecycle): Promise<void>;
   /** Check persisted provenance after a completed product run. */
   checkEvidence(evidence: DbEvidence, session: ChatSession, scenario: S): string[];
   extraResult?(scenario: S): Record<string, unknown>;

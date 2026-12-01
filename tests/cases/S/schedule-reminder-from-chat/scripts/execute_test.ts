@@ -7,7 +7,7 @@ import type { ChatSession } from "../../chat_workflow.ts";
 import { monitorSemanticCase, readBaseline } from "../../capture_monitor.ts";
 import { semanticUserName } from "../../semantic_environment.ts";
 import {
-  ActionEffectType, ActionType, EventType, PersonType, ScheduledEventStatus,
+  ActionEffectType, ActionType, EventType, PersonType, AlarmStatus,
 } from "../../../product_model.ts";
 import { ChatRoute } from "../../product_routes.ts";
 import type { ScheduleScenario } from "./case_contract.ts";
@@ -32,43 +32,48 @@ export function checkDbEvidence(evidence: DbEvidence, session: ChatSession, scen
   const sender = senders[0];
   if (session.chat.message_id !== sender.id)
     return ["record: chat response message ID does not match the persisted request"];
-  if (!evidence.events.some((item) => item.event_type === EventType.MESSAGE && item.ref_id === sender.id))
+  const requestEvent = evidence.events.find((item) => item.event_type === EventType.MESSAGE && item.ref_id === sender.id);
+  if (!requestEvent)
     return ["record: no event recorded for the original request message"];
-  // State: a pending alarm must belong to the intended Agent and session.
-  const pending = evidence.scheduled_events.filter((item) => item.person_id === agentId &&
-    item.session_id === sessionId && item.status === ScheduledEventStatus.PENDING);
+  // State: a pending alarm must belong to the intended Agent and request.
+  const pending = evidence.alarms.filter((item) => item.person_id === agentId &&
+    item.status === AlarmStatus.PENDING);
   if (!pending.length)
-    return ["state: no pending scheduled event belongs to the intended Agent and session"];
+    return ["state: no pending scheduled event belongs to the intended Agent and request"];
   // Record: the pending event must be traceable through an action to a
   // create_alarm decision made by the intended Agent.
   const pendingIds = new Set(pending.map((item) => item.id));
   const effects = evidence.action_effects.filter((item) =>
-    item.effect_type === ActionEffectType.SCHEDULED_EVENT && pendingIds.has(item.effect_id));
+    item.effect_type === ActionEffectType.ALARM && pendingIds.has(item.effect_id));
   if (!effects.length) return ["record: no action_effect links the pending event to an action"];
   const actionIds = new Set(effects.map((item) => item.action_id));
-  const alarms = evidence.actions.filter((item) => actionIds.has(item.id) && item.type === ActionType.CREATE_ALARM);
-  if (!alarms.length) return ["record: no create_alarm action is linked to the pending event"];
-  const decisionIds = new Set(alarms.map((item) => item.decision_id));
-  if (!evidence.decisions.some((item) => decisionIds.has(item.id) && item.person_id === agentId))
-    return ["record: no Agent decision backs the create_alarm action"];
-  const planOk = alarms.some((action) => {
+  const requestDecisions = new Set(evidence.decisions.filter((item) =>
+    item.person_id === agentId && item.event_id === requestEvent.id).map((item) => item.id));
+  const alarms = evidence.actions.filter((item) => actionIds.has(item.id) &&
+    item.type === ActionType.CREATE_ALARM && requestDecisions.has(item.decision_id));
+  if (!alarms.length) return ["record: no create_alarm action is backed by the request Event and Agent decision"];
+  const causalActionIds = new Set(alarms.map((item) => item.id));
+  const causalAlarmIds = new Set(effects.filter((item) => causalActionIds.has(item.action_id)).map((item) => item.effect_id));
+  if (pending.some((item) => !causalAlarmIds.has(item.id)))
+    failures.push("record: a pending alarm is not attributable to the original request");
+  const planOk = alarms.every((action) => {
     try {
       const plan = JSON.parse(action.plan_json || "{}");
-      return plan && typeof plan === "object" && !Array.isArray(plan) && plan.trigger_at && plan.message;
+      return plan && typeof plan === "object" && !Array.isArray(plan) && plan.trigger_at && plan.reminder;
     } catch { return false; }
   });
-  if (!planOk) failures.push("record: create_alarm plan lacks trigger_at or message");
+  if (!planOk) failures.push("record: create_alarm plan lacks trigger_at or reminder");
   // State: the scheduled event must carry a nonblank reminder note.
   for (const event of pending)
-    if (!String(event.message ?? "").trim()) failures.push("state: scheduled event has no reminder message note");
-  // Time: at least one alarm must fall within the declared delay tolerance of
+    if (!String(event.reminder ?? "").trim()) failures.push("state: scheduled event has no reminder message note");
+  // Time: every created alarm must fall within the declared delay tolerance of
   // the original request; this checks scheduling, not reminder wording.
   const deltas: Array<[number, number]> = [];
   for (const event of pending) {
     try { deltas.push([event.id, (parseTime(event.trigger_at) - parseTime(sender.created_at)) / 1000]); }
     catch { failures.push("record: scheduled event has an invalid or missing trigger time"); }
   }
-  if (deltas.length && !deltas.some(([, delta]) =>
+  if (deltas.length && !deltas.every(([, delta]) =>
     Math.abs(delta - scenario.expected_delay_seconds) <= scenario.delay_tolerance_seconds)) {
     const observed = deltas.map(([id, delta]) => `event ${id}: ${delta.toFixed(0)}s`).join(", ");
     failures.push(`time: trigger_at is outside the declared tolerance of the requested future time ` +

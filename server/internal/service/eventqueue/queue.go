@@ -72,12 +72,12 @@ func (s *Subscription) Next(ctx context.Context) (*AgentEvent, error) {
 		return nil, err
 	}
 	if s.checkAlarms.Swap(false) {
-		// Scheduled records are the durable source of control-only registration.
+		// Alarm records are the durable source of control-only registration.
 		// The cursor belongs to one scan round. Later rounds revisit pending
 		// alarms whose Runtime registration failed; registration is idempotent.
 		// Never manufacture an Event or Observation here.
-		var alarms []model.ScheduledEvent
-		err := database.DB.WithContext(ctx).Where("person_id = ? AND status = ? AND id > ?", s.personID, model.ScheduledEventStatusPending, s.alarmPosition).Order("id ASC").Limit(1).Find(&alarms).Error
+		var alarms []model.Alarm
+		err := database.DB.WithContext(ctx).Where("person_id = ? AND status = ? AND id > ?", s.personID, model.AlarmStatusPending, s.alarmPosition).Order("id ASC").Limit(1).Find(&alarms).Error
 		if err != nil {
 			s.checkAlarms.Store(true)
 			return nil, fmt.Errorf("read alarm registrations for person %d: %w", s.personID, err)
@@ -87,7 +87,7 @@ func (s *Subscription) Next(ctx context.Context) (*AgentEvent, error) {
 			s.alarmPosition = alarm.ID
 			s.checkAlarms.Store(true)
 			s.signal()
-			return &AgentEvent{Type: EventTypeAlarmCreated, SessionID: alarm.SessionID, Payload: &AlarmCreatedPayload{ScheduledEventID: alarm.ID}}, nil
+			return &AgentEvent{Type: EventTypeAlarmCreated, Payload: &AlarmCreatedPayload{AlarmID: alarm.ID}}, nil
 		}
 		// End this round without self-signalling. A later notification or tick
 		// starts again from the first pending alarm, rather than skipping failures.

@@ -32,4 +32,11 @@ var registered = []Step{
 		Description:  "Persist unique Agent deliveries for bounded queue access",
 		Convert:      scripts.Convert3,
 	},
+	{
+		BaseRelease:  "0.1.21",
+		FromRevision: 3,
+		Revision:     4,
+		Description:  "Convert scheduled records and deliveries to Alarm reminders",
+		Convert:      scripts.Convert4,
+	},
 }

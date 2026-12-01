@@ -107,6 +107,8 @@ func initializeCurrent(tx *gorm.DB, version string) error {
 	if version == "0.1.21" {
 		for i, entry := range models {
 			switch entry.(type) {
+			case *model.Alarm:
+				models[i] = &model.ScheduledEvent{}
 			case *model.LLMConfig:
 				models[i] = &releasedLLMConfig{}
 			case *model.AgentEventBuffer:
@@ -199,7 +201,7 @@ func allModels() []any {
 		&model.WorkspaceUse{},
 		&model.FocusHandoff{},
 		&model.ParticipantSession{},
-		&model.ScheduledEvent{},
+		&model.Alarm{},
 		&model.Event{},
 		&model.Decision{},
 		&model.Action{},

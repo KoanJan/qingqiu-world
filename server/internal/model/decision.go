@@ -83,14 +83,14 @@ type ActionEffectType int
 const (
 	ActionEffectWork ActionEffectType = iota + 1
 	ActionEffectMessage
-	ActionEffectScheduledEvent
+	ActionEffectAlarm
 	ActionEffectJinshu
 	ActionEffectSelfHeldEvent
 	ActionEffectWorkspace
 	ActionEffectWorkControl
 	ActionEffectPSDigest
 	ActionEffectMemo
-	ActionEffectScheduledEventCancellation
+	ActionEffectAlarmCancellation
 )
 
 // Decision is one accepted Decide result. EventID is zero only for a true

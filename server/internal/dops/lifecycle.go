@@ -103,8 +103,8 @@ func MarkAIPersonDeceasedTx(tx *gorm.DB, personID int64) (bool, error) {
 	if err := tx.Where("person_id = ?", personID).Delete(&model.AgentEventBuffer{}).Error; err != nil {
 		return false, err
 	}
-	err := tx.Model(&model.ScheduledEvent{}).
-		Where("person_id = ? AND status = ?", personID, model.ScheduledEventStatusPending).
-		Update("status", model.ScheduledEventStatusCancelled).Error
+	err := tx.Model(&model.Alarm{}).
+		Where("person_id = ? AND status = ?", personID, model.AlarmStatusPending).
+		Update("status", model.AlarmStatusCancelled).Error
 	return err == nil, err
 }

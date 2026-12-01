@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"qingqiu-world-server/internal/model"
 	"qingqiu-world-server/internal/service/action"
 	"qingqiu-world-server/internal/service/eventqueue"
 )
@@ -26,15 +25,6 @@ func TestRuleDecideKeepsEventBranchesIndependentOfTheModel(t *testing.T) {
 		{"cancelled work completed", eventqueue.AgentEvent{Type: eventqueue.EventTypeWorkCompleted, Payload: &eventqueue.WorkCompletedPayload{
 			WorkID: 19, Status: "abandoned", CancelActionID: 815, CancelReason: "Patrick asked me to stop",
 		}}, true, 0, ""},
-		{"session alarm", eventqueue.AgentEvent{Type: eventqueue.EventTypeScheduled, SessionID: 7}, true, 1, ""},
-		{"prepared session alarm", eventqueue.AgentEvent{Type: eventqueue.EventTypeScheduled, SessionID: 7, Payload: &eventqueue.ScheduledEventPayload{
-			ScheduledEventID: 11, Action: model.ScheduledEventActionSendMessage,
-			ActionContent: "Prepared answer", ExpressionInstruction: "Speak clearly",
-		}}, true, 1, "Prepared answer"},
-		{"invalid prepared alarm", eventqueue.AgentEvent{Type: eventqueue.EventTypeScheduled, SessionID: 7, Payload: &eventqueue.ScheduledEventPayload{
-			ScheduledEventID: 12, Action: model.ScheduledEventActionSendMessage,
-			ActionContent: "Prepared answer",
-		}}, false, 0, ""},
 	} {
 		t.Run(spec.name, func(t *testing.T) {
 			result := Decide(context.Background(), &Situation{
@@ -45,7 +35,7 @@ func TestRuleDecideKeepsEventBranchesIndependentOfTheModel(t *testing.T) {
 				t.Fatalf("rule changed its result: %+v", result)
 			}
 			for _, act := range result.Actions {
-				if act.Type != action.Chat || act.ChatPlan == nil || act.ChatPlan.SessionID != spec.event.SessionID || act.ChatPlan.Content != spec.content {
+				if act.Type != action.Chat || act.ChatPlan == nil || act.ChatPlan.SessionID != spec.event.SessionID {
 					t.Fatalf("session alarm did not keep its target and content: %+v", act)
 				}
 			}

@@ -98,7 +98,7 @@ func TestPendingAlarmRegistrationRetriesAfterReadFailure(t *testing.T) {
 	t.Cleanup(func() { eventqueue.Unsubscribe(2) })
 	t.Cleanup(CancelAlarms)
 	runtime := &agentRuntime{agentPersonID: 2, queue: queue}
-	alarm := model.ScheduledEvent{PersonID: 2, Status: model.ScheduledEventStatusPending, TriggerAt: time.Now().Add(time.Hour)}
+	alarm := model.Alarm{PersonID: 2, Status: model.AlarmStatusPending, TriggerAt: time.Now().Add(time.Hour)}
 	if err := db.Create(&alarm).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestPendingAlarmRegistrationRetriesAfterReadFailure(t *testing.T) {
 	}
 	failNext := true
 	if err := db.Callback().Query().Before("gorm:query").Register("fail_alarm_registration_read", func(tx *gorm.DB) {
-		if tx.Statement.Table == "scheduled_events" && failNext {
+		if tx.Statement.Table == "alarms" && failNext {
 			failNext = false
 			tx.AddError(fmt.Errorf("transient registration read failure"))
 		}
@@ -158,7 +158,7 @@ func TestPendingAlarmRegistrationRetriesAfterReadFailure(t *testing.T) {
 			t.Fatalf("retry round did not finish: %+v %v", event, err)
 		}
 	}
-	if err := db.First(&alarm, alarm.ID).Error; err != nil || alarm.Status != model.ScheduledEventStatusPending {
+	if err := db.First(&alarm, alarm.ID).Error; err != nil || alarm.Status != model.AlarmStatusPending {
 		t.Fatalf("registration changed scheduled status: %+v %v", alarm, err)
 	}
 }

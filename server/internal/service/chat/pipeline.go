@@ -58,7 +58,6 @@ type pipeline struct {
 //
 // The Trigger is set by the caller and only supplemented here:
 //   - TriggerMessage: loads the message by readMessageRange[1].
-//   - TriggerAlarm: loads the original user message text.
 //   - TriggerNone: no DB load needed.
 func (p *pipeline) loadMessages() error {
 	if p.trigger == nil {
@@ -71,18 +70,6 @@ func (p *pipeline) loadMessages() error {
 			return fmt.Errorf("range endpoint message not found: %w", err)
 		}
 		p.trigger.Message = msg
-	}
-
-	if p.trigger.Type == TriggerAlarm {
-		if p.readMessageRange[1] > 0 {
-			var msg model.Message
-			if err := database.DB.First(&msg, p.readMessageRange[1]).Error; err != nil {
-				return fmt.Errorf("alarm: range endpoint message not found: %w", err)
-			}
-			if p.trigger.Alarm != nil {
-				p.trigger.Alarm.OriginalMessage = msg.Content
-			}
-		}
 	}
 
 	if err := database.DB.Model(&model.Message{}).Where("session_id = ?", p.session.ID).Count(&p.messageCount).Error; err != nil {
@@ -178,7 +165,6 @@ func (p *pipeline) assembleSimpleContext() ([]llm.Message, string, bool) {
 		p.selfName,
 		p.aiPersonID,
 		p.guidance,
-		formatAlarmNotification(p.trigger),
 	)
 	return messages, "", false
 }
@@ -277,7 +263,6 @@ func (p *pipeline) assembleEngineeredContext(ctx context.Context) ([]llm.Message
 		p.selfName,
 		p.aiPersonID,
 		p.guidance,
-		formatAlarmNotification(p.trigger),
 	)
 	return messages, "", false
 }

@@ -81,7 +81,7 @@ func Comprehend(
 	case eventqueue.EventTypeExecutionSlotAvailable:
 		c.Type = types.ComprehensionTypeNone
 		c.EventDescription = event.FormatDescription()
-	case eventqueue.EventTypeScheduled,
+	case eventqueue.EventTypeAlarm, eventqueue.EventTypeAlarmCancelled,
 		eventqueue.EventTypeAlarmCreated,
 		eventqueue.EventTypeGroupChatJoined,
 		eventqueue.EventTypeGroupChatLeft,

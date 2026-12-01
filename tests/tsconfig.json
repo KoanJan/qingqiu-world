@@ -15,5 +15,6 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true
   },
-  "include": ["cases/**/*.ts"]
+  "include": ["cases/**/*.ts"],
+  "exclude": ["cases/**/reports/**"]
 }

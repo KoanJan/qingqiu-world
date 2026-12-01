@@ -44,7 +44,7 @@ func TestGeneratedDigestPersistsAtomicDelivery(t *testing.T) {
 				t.Fatal(err)
 			}
 			sqlDB.SetMaxOpenConns(1)
-			if err := db.AutoMigrate(&model.Person{}, &model.PSDigest{}, &model.FocusHandoff{}, &model.Event{}, &model.AgentEventBuffer{}, &model.ScheduledEvent{}, &model.MemoryTerm{}, &model.AgentObservation{}); err != nil {
+			if err := db.AutoMigrate(&model.Person{}, &model.PSDigest{}, &model.FocusHandoff{}, &model.Event{}, &model.AgentEventBuffer{}, &model.Alarm{}, &model.MemoryTerm{}, &model.AgentObservation{}); err != nil {
 				t.Fatal(err)
 			}
 			old := database.DB

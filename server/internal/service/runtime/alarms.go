@@ -17,7 +17,7 @@ import (
 // alarmRegistry manages all active alarm goroutines, allowing them to be
 // cancelled collectively (e.g., on server shutdown) or individually.
 //
-// The registry is keyed by scheduledEventID. Each entry holds a CancelFunc
+// The registry is keyed by alarmID. Each entry holds a CancelFunc
 // that, when invoked, cancels the goroutine's context — causing it to exit
 // cleanly without firing.
 var alarmRegistry = &alarmRegistryType{}
@@ -25,10 +25,10 @@ var alarmRegistry = &alarmRegistryType{}
 // alarmRegistryType serializes registration and cancellation of alarm waiters.
 type alarmRegistryType struct {
 	mu     sync.Mutex
-	alarms map[int64]*alarmRegistration // scheduledEventID -> current waiter
+	alarms map[int64]*alarmRegistration // alarmID -> current waiter
 }
 
-// alarmRegistration identifies the exact waiter that owns a scheduled alarm.
+// alarmRegistration identifies the exact waiter that owns an alarm.
 type alarmRegistration struct {
 	cancel   context.CancelFunc
 	personID int64
@@ -97,21 +97,20 @@ func CancelAlarmsForPerson(personID int64) {
 	}
 }
 
-// registerAlarmGoroutine spawns a goroutine that waits until the scheduled
-// event's trigger_at, then fires it. The goroutine is tracked in alarmRegistry
+// registerAlarmGoroutine spawns a goroutine that waits until the alarm's trigger_at, then fires it. The goroutine is tracked in alarmRegistry
 // for cancellation on shutdown.
 //
 // The goroutine:
 //  1. Waits until trigger_at (or cancellation)
 //  2. Re-checks DB status (may have been cancelled while waiting)
 //  3. Marks the event as Triggered
-//  4. Sends an EventTypeScheduled event through eventqueue
-func registerAlarmGoroutine(event *model.ScheduledEvent) {
+//  4. Sends an EventTypeAlarm event through eventqueue
+func registerAlarmGoroutine(event *model.Alarm) {
 	alarmCtx, alarmCancel := context.WithCancel(context.Background())
 	registration := &alarmRegistration{cancel: alarmCancel, personID: event.PersonID}
 	if !alarmRegistry.register(event.ID, registration) {
 		alarmCancel()
-		applogger.Info("Scheduled event already armed", "event_id", event.ID)
+		applogger.Info("Alarm already armed", "event_id", event.ID)
 		return
 	}
 
@@ -119,12 +118,10 @@ func registerAlarmGoroutine(event *model.ScheduledEvent) {
 		defer alarmRegistry.unregister(event.ID, registration)
 
 		until := time.Until(event.TriggerAt)
-		applogger.Info("Scheduled event goroutine waiting",
+		applogger.Info("Alarm goroutine waiting",
 			"event_id", event.ID,
 			"person_id", event.PersonID,
-			"session_id", event.SessionID,
 			"trigger_at", event.TriggerAt,
-			"action", event.Action,
 			"wait_duration", until.Round(time.Second),
 		)
 
@@ -133,7 +130,7 @@ func registerAlarmGoroutine(event *model.ScheduledEvent) {
 
 		select {
 		case <-alarmCtx.Done():
-			applogger.Info("Scheduled event goroutine cancelled",
+			applogger.Info("Alarm goroutine cancelled",
 				"event_id", event.ID,
 				"person_id", event.PersonID,
 			)
@@ -144,122 +141,137 @@ func registerAlarmGoroutine(event *model.ScheduledEvent) {
 
 		// Re-check DB status before firing — the event may have been
 		// cancelled in the database while we were waiting.
-		var currentEvent model.ScheduledEvent
+		var currentEvent model.Alarm
 		if err := database.DB.First(&currentEvent, event.ID).Error; err != nil {
-			applogger.Error("Scheduled event not found, skipping",
+			applogger.Error("Alarm not found, skipping",
 				"event_id", event.ID, "error", err)
 			return
 		}
-		if currentEvent.Status != model.ScheduledEventStatusPending {
-			applogger.Info("Scheduled event no longer pending, skipping",
+		if currentEvent.Status != model.AlarmStatusPending {
+			applogger.Info("Alarm no longer pending, skipping",
 				"event_id", event.ID, "status", currentEvent.Status)
 			return
 		}
 
-		fireScheduledEvent(event)
+		fireAlarm(event)
 	}()
 }
 
-// fireScheduledEvent marks a scheduled event as triggered and sends it through
+// fireAlarm marks an alarm as triggered and sends it through
 // the eventqueue. Used for both normal goroutine triggering and overdue
 // recovery during startup.
-func fireScheduledEvent(event *model.ScheduledEvent) {
+func fireAlarm(event *model.Alarm) {
+	// BEGIN IMMEDIATE (configured by database.Init) takes the write lock before
+	// reading, so cancellation cannot commit between this read and the update.
 	tx := database.DB.Begin()
 	if tx.Error != nil {
-		applogger.Error("fireScheduledEvent: failed to begin transaction", "event_id", event.ID, "error", tx.Error)
+		applogger.Error("fireAlarm: failed to begin transaction", "event_id", event.ID, "error", tx.Error)
 		return
 	}
 	defer tx.Rollback()
 	if err := dops.RequireActivePersonTx(tx, event.PersonID); err != nil {
-		applogger.Info("fireScheduledEvent: deceased person cannot receive alarm", "event_id", event.ID, "person_id", event.PersonID)
+		applogger.Info("fireAlarm: deceased person cannot receive alarm", "event_id", event.ID, "person_id", event.PersonID)
 		return
 	}
-	updated := tx.Model(&model.ScheduledEvent{}).
-		Where("id = ? AND status = ?", event.ID, model.ScheduledEventStatusPending).
-		Update("status", model.ScheduledEventStatusTriggered)
+	var current model.Alarm
+	if err := tx.Where("id = ? AND person_id = ?", event.ID, event.PersonID).Take(&current).Error; err != nil {
+		applogger.Error("fireAlarm: load alarm", "alarm_id", event.ID, "error", err)
+		return
+	}
+	if current.Status != model.AlarmStatusPending {
+		return
+	}
+	event = &current
+
+	updated := tx.Model(&model.Alarm{}).
+		Where("id = ? AND status = ?", event.ID, model.AlarmStatusPending).
+		Update("status", model.AlarmStatusTriggered)
 	if err := updated.Error; err != nil {
-		applogger.Error("fireScheduledEvent: failed to mark as triggered",
+		applogger.Error("fireAlarm: failed to mark as triggered",
 			"event_id", event.ID, "error", err)
 		return
 	}
 	if updated.RowsAffected == 0 {
-		applogger.Info("fireScheduledEvent: alarm already handled", "scheduled_event_id", event.ID)
+		applogger.Info("fireAlarm: alarm already handled", "alarm_id", event.ID)
 		return
 	}
-	eventID, err := memory.RecordReferencedEventTx(tx, model.EventTypeScheduled, event.ID)
+	eventID, err := memory.RecordReferencedEventTx(tx, model.EventTypeAlarm, event.ID)
 	if err != nil {
-		applogger.Error("fireScheduledEvent: failed to record durable Event", "scheduled_event_id", event.ID, "error", err)
+		applogger.Error("fireAlarm: failed to record durable Event", "alarm_id", event.ID, "error", err)
 		return
 	}
-	outgoing := &eventqueue.AgentEvent{Type: eventqueue.EventTypeScheduled, SessionID: event.SessionID, EventID: eventID,
-		Payload: &eventqueue.ScheduledEventPayload{ScheduledEventID: event.ID, Message: event.Message, Action: event.Action, ActionContent: event.ActionContent, ExpressionInstruction: event.ExpressionInstruction}}
+	var occurrence model.Event
+	if err := tx.First(&occurrence, eventID).Error; err != nil {
+		applogger.Error("fireAlarm: load trigger time", "alarm_id", event.ID, "error", err)
+		return
+	}
+	outgoing := &eventqueue.AgentEvent{Type: eventqueue.EventTypeAlarm, EventID: eventID,
+		Payload: &eventqueue.AlarmPayload{AlarmID: event.ID, Reminder: event.Reminder, TriggerAt: event.TriggerAt, FiredAt: occurrence.CreatedAt}}
 	if err := eventqueue.AppendTx(tx, outgoing, event.PersonID); err != nil {
-		applogger.Error("fireScheduledEvent: persist recipient delivery", "scheduled_event_id", event.ID, "error", err)
+		applogger.Error("fireAlarm: persist recipient delivery", "alarm_id", event.ID, "error", err)
 		return
 	}
 	if err := tx.Commit().Error; err != nil {
-		applogger.Error("fireScheduledEvent: failed to commit alarm and Event", "scheduled_event_id", event.ID, "error", err)
+		applogger.Error("fireAlarm: failed to commit alarm and Event", "alarm_id", event.ID, "error", err)
 		return
 	}
 	refreshMemorySource(model.MemorySourceEvent, eventID)
 
-	applogger.Info("Scheduled event fired, sending to eventqueue",
+	applogger.Info("Alarm fired, sending to eventqueue",
 		"event_id", event.ID,
 		"person_id", event.PersonID,
-		"session_id", event.SessionID,
-		"action", event.Action,
 	)
 
 	eventqueue.Notify(event.PersonID)
 }
 
-// armScheduledEvent loads a scheduled event by ID and arms it for firing: it
+// armAlarm loads an alarm by ID and arms it for firing: it
 // fires immediately if the trigger time has already passed, otherwise it
 // registers a goroutine that waits until the trigger time. Called from the
 // runtime event loop when a new alarm is created (EventTypeAlarmCreated).
-func armScheduledEvent(eventID int64) {
-	event := &model.ScheduledEvent{}
+func armAlarm(eventID int64) {
+	event := &model.Alarm{}
 	if err := database.DB.First(event, eventID).Error; err != nil {
-		applogger.Error("armScheduledEvent: failed to load scheduled event",
+		applogger.Error("armAlarm: failed to load alarm",
 			"event_id", eventID, "error", err)
 		return
 	}
 
-	if event.Status != model.ScheduledEventStatusPending {
-		applogger.Info("armScheduledEvent: event not pending, skipping",
+	if event.Status != model.AlarmStatusPending {
+		applogger.Info("armAlarm: event not pending, skipping",
 			"event_id", eventID, "status", event.Status)
 		return
 	}
 	person, err := dops.GetPerson(event.PersonID)
 	if err != nil || person.Status != model.PersonStatusActive {
-		applogger.Info("armScheduledEvent: person unavailable", "event_id", event.ID, "person_id", event.PersonID, "error", err)
+		applogger.Info("armAlarm: person unavailable", "event_id", event.ID, "person_id", event.PersonID, "error", err)
 		return
 	}
 
 	// If the trigger time has already passed (edge case: clock skew or delay),
 	// fire immediately instead of registering a goroutine.
 	if event.TriggerAt.Before(time.Now()) || event.TriggerAt.Equal(time.Now()) {
-		applogger.Info("armScheduledEvent: trigger time already passed, firing immediately",
+		applogger.Info("armAlarm: trigger time already passed, firing immediately",
 			"event_id", eventID, "trigger_at", event.TriggerAt)
-		fireScheduledEvent(event)
+		fireAlarm(event)
 		return
 	}
 
 	registerAlarmGoroutine(event)
 }
 
-// recoverScheduledEvents restores pending scheduled events after a server restart.
+// recoverAlarms restores pending alarms after a server restart.
 // When the server shuts down, alarm goroutines are cancelled and in-flight
 // queue memory caches are released. This function recovers orphaned events by:
 //   - Immediately triggering events whose trigger_at has already passed
 //   - Re-registering goroutines for events whose trigger_at is still in the future
 //
 // Called during runtime startup, after eventqueue.Init() and runtime.Start().
-func recoverScheduledEvents() {
-	var pendingEvents []*model.ScheduledEvent
-	if err := database.DB.Where("status = ? AND person_id IN (SELECT id FROM persons WHERE status = ?)", model.ScheduledEventStatusPending, model.PersonStatusActive).
+func recoverAlarms() {
+	var pendingEvents []*model.Alarm
+	if err := database.DB.Where("status = ? AND person_id IN (SELECT id FROM persons WHERE status = ?)", model.AlarmStatusPending, model.PersonStatusActive).
 		Order("trigger_at ASC").Find(&pendingEvents).Error; err != nil {
-		applogger.Error("recoverScheduledEvents: failed to load pending events", "error", err)
+		applogger.Error("recoverAlarms: failed to load pending events", "error", err)
 		return
 	}
 
@@ -272,7 +284,7 @@ func recoverScheduledEvents() {
 	overdue := 0
 	for _, event := range pendingEvents {
 		if event.TriggerAt.Before(now) || event.TriggerAt.Equal(now) {
-			fireScheduledEvent(event)
+			fireAlarm(event)
 			overdue++
 		} else {
 			registerAlarmGoroutine(event)
@@ -280,7 +292,7 @@ func recoverScheduledEvents() {
 		recovered++
 	}
 
-	applogger.Info("recoverScheduledEvents: recovered scheduled events",
+	applogger.Info("recoverAlarms: recovered alarms",
 		"count", recovered,
 		"overdue", overdue,
 		"future", recovered-overdue,
