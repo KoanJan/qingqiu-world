@@ -13,6 +13,7 @@ import (
 	"qingqiu-world-server/internal/database"
 	"qingqiu-world-server/internal/model"
 	"qingqiu-world-server/internal/service/action"
+	"qingqiu-world-server/internal/service/eventqueue"
 )
 
 // TestPendingAlarmsCanBeReadAndCancelled covers the resource boundary, the
@@ -108,8 +109,34 @@ func TestPendingAlarmsCanBeReadAndCancelled(t *testing.T) {
 	if len(remaining) != 1 || remaining[0].AlarmID != alarms[0].ID {
 		t.Fatalf("cancelled alarm remained visible: %+v", remaining)
 	}
-	if err := cancelAlarm(1, chosen.ID, alarms[1].ID); err == nil {
-		t.Fatal("repeated cancellation succeeded")
+	// A new cancellation action observes the terminal state, rather than trying
+	// to execute the already-ended original action again.
+	repeated := model.Action{DecisionID: decision.ID, Type: model.ActionTypeCancelAlarm, Status: model.ActionStatusInProgress}
+	if err := db.Create(&repeated).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := cancelAlarm(1, repeated.ID, alarms[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	var repeatedEffects []model.ActionEffect
+	if err := db.Where("action_id = ?", repeated.ID).Find(&repeatedEffects).Error; err != nil || len(repeatedEffects) != 1 || repeatedEffects[0].EffectType != model.ActionEffectSelfHeldEvent {
+		t.Fatalf("repeated cancellation effects = %+v, err = %v", repeatedEffects, err)
+	}
+	var repeatedEvent model.Event
+	if err := db.First(&repeatedEvent, repeatedEffects[0].EffectID).Error; err != nil || repeatedEvent.EventType != model.EventTypeAlarmCancelled || repeatedEvent.ID == effects[1].EffectID {
+		t.Fatalf("repeated cancellation event = %+v, err = %v", repeatedEvent, err)
+	}
+	var repeatedOutcome eventqueue.AlarmCancelledPayload
+	if err := json.Unmarshal([]byte(repeatedEvent.PayloadJSON), &repeatedOutcome); err != nil || repeatedOutcome.AlarmID != alarms[1].ID || repeatedOutcome.Outcome != model.AlarmCancellationAlreadyCancelled {
+		t.Fatalf("repeated cancellation outcome = %+v, err = %v", repeatedOutcome, err)
+	}
+	var repeatedDelivery model.AgentEventBuffer
+	if err := db.Where("event_id = ? AND person_id = ?", repeatedEvent.ID, 1).Take(&repeatedDelivery).Error; err != nil {
+		t.Fatal(err)
+	}
+	var repeatedAction model.Action
+	if err := db.First(&repeatedAction, repeated.ID).Error; err != nil || repeatedAction.Status != model.ActionStatusEnded {
+		t.Fatalf("repeated cancellation action = %+v, err = %v", repeatedAction, err)
 	}
 	if err := cancelAlarm(2, chosen.ID, alarms[0].ID); err == nil {
 		t.Fatal("another person used the cancellation action")

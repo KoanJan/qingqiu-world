@@ -161,6 +161,8 @@ func registerAlarmGoroutine(event *model.Alarm) {
 // the eventqueue. Used for both normal goroutine triggering and overdue
 // recovery during startup.
 func fireAlarm(event *model.Alarm) {
+	// BEGIN IMMEDIATE (configured by database.Init) takes the write lock before
+	// reading, so cancellation cannot commit between this read and the update.
 	tx := database.DB.Begin()
 	if tx.Error != nil {
 		applogger.Error("fireAlarm: failed to begin transaction", "event_id", event.ID, "error", tx.Error)

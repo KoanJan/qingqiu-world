@@ -92,9 +92,10 @@ func executePendingAlarmList(personID int64, arguments string) (string, error) {
 }
 
 // cancelAlarm commits a cancellation and its causal ActionEffect in
-// one transaction. The conditional pending update decides a race with firing;
-// a losing cancellation records no effect. Only after commit is the local
-// timer cancelled, because the database state controls actual delivery.
+// one transaction. database.Init configures BEGIN IMMEDIATE, acquiring SQLite's
+// write lock before reading the state shared with firing and other cancellations.
+// A terminal-state outcome records no cancellation effect. Only after commit is
+// the local timer cancelled, because the database controls actual delivery.
 func cancelAlarm(personID, actionID, alarmID int64) error {
 	if personID <= 0 || actionID <= 0 || alarmID <= 0 {
 		return errors.New("cancelling an alarm requires positive owner, action, and alarm IDs")
@@ -122,12 +123,25 @@ func cancelAlarm(personID, actionID, alarmID int64) error {
 			if changed.Error != nil {
 				return changed.Error
 			}
-			if changed.RowsAffected != 1 {
-				return fmt.Errorf("alarm status changed during write transaction")
-			}
-			outcome = model.AlarmCancellationSucceeded
-			if err := recordActionEffect(tx, actionID, model.ActionEffectAlarmCancellation, alarmID); err != nil {
-				return err
+			if changed.RowsAffected == 0 {
+				// A missed conditional write is not an execution failure when the
+				// authoritative row already has a terminal state.
+				if err := tx.Where("id = ? AND person_id = ?", alarmID, personID).Take(&alarm).Error; err != nil {
+					return fmt.Errorf("reload alarm after missed cancellation: %w", err)
+				}
+				switch alarm.Status {
+				case model.AlarmStatusCancelled:
+					outcome = model.AlarmCancellationAlreadyCancelled
+				case model.AlarmStatusTriggered:
+					outcome = model.AlarmCancellationAlreadyTriggered
+				default:
+					return fmt.Errorf("alarm %d cancellation changed no row with status %d", alarmID, alarm.Status)
+				}
+			} else {
+				outcome = model.AlarmCancellationSucceeded
+				if err := recordActionEffect(tx, actionID, model.ActionEffectAlarmCancellation, alarmID); err != nil {
+					return err
+				}
 			}
 		case model.AlarmStatusTriggered:
 			outcome = model.AlarmCancellationAlreadyTriggered

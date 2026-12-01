@@ -18,7 +18,10 @@ import (
 
 func deliveryDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "producer.db")), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	// Match production locking; race tests may use multiple connections without
+	// deferred read snapshots turning ordinary write contention into SQLITE_BUSY.
+	dsn := filepath.Join(t.TempDir(), "producer.db") + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_txlock=immediate"
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
 		t.Fatal(err)
 	}

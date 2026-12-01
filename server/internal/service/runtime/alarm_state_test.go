@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"qingqiu-world-server/internal/model"
 	"qingqiu-world-server/internal/service/action"
 	"qingqiu-world-server/internal/service/eventqueue"
@@ -19,6 +21,11 @@ func TestAlarmFireCancellationRaceAndRepeatedOutcomes(t *testing.T) {
 	for _, first := range []string{"race", "fire", "cancel"} {
 		t.Run(first, func(t *testing.T) {
 			db := deliveryDB(t)
+			connections, err := db.DB()
+			if err != nil {
+				t.Fatal(err)
+			}
+			connections.SetMaxOpenConns(2)
 			alarm := model.Alarm{PersonID: 2, Reminder: "Earlier intention", TriggerAt: time.Now().Add(-time.Hour)}
 			if err := db.Create(&alarm).Error; err != nil {
 				t.Fatal(err)
@@ -100,6 +107,124 @@ func TestAlarmFireCancellationRaceAndRepeatedOutcomes(t *testing.T) {
 				t.Fatalf("repeat=%+v", payload)
 			}
 		})
+	}
+}
+
+// A missed conditional write must report the reloaded terminal state, not FAILED.
+// The callback creates that branch deterministically; actual concurrent writers
+// are exercised separately with production's immediate transaction locking.
+func TestCancellationMissedUpdateReportsTerminalState(t *testing.T) {
+	for _, terminal := range []struct {
+		status  model.AlarmStatus
+		outcome model.AlarmCancellationOutcome
+	}{
+		{model.AlarmStatusCancelled, model.AlarmCancellationAlreadyCancelled},
+		{model.AlarmStatusTriggered, model.AlarmCancellationAlreadyTriggered},
+	} {
+		t.Run(terminal.outcome.Label(), func(t *testing.T) {
+			db := deliveryDB(t)
+			alarm := model.Alarm{PersonID: 2, Reminder: "Check actual outcome", TriggerAt: time.Now().Add(time.Hour)}
+			if err := db.Create(&alarm).Error; err != nil {
+				t.Fatal(err)
+			}
+			act := model.Action{DecisionID: 6, Type: model.ActionTypeCancelAlarm, Status: model.ActionStatusInProgress}
+			if err := db.Create(&act).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Callback().Update().Before("gorm:update").Register("test:terminal_before_cancel", func(tx *gorm.DB) {
+				if tx.Statement.Table == "alarms" {
+					tx.AddError(tx.Exec("UPDATE alarms SET status = ? WHERE id = ?", terminal.status, alarm.ID).Error)
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			(&agentRuntime{agentPersonID: 2}).handleCancelAlarm(action.Action{ID: act.ID, CancelAlarmPlan: &action.CancelAlarmPlan{AlarmID: alarm.ID}})
+			var effects []model.ActionEffect
+			if err := db.Where("action_id = ?", act.ID).Find(&effects).Error; err != nil || len(effects) != 1 || effects[0].EffectType != model.ActionEffectSelfHeldEvent {
+				t.Fatalf("terminal-state effects = %+v, err = %v", effects, err)
+			}
+			var event model.Event
+			if err := db.First(&event, effects[0].EffectID).Error; err != nil || event.EventType != model.EventTypeAlarmCancelled {
+				t.Fatalf("result Event = %+v, err = %v", event, err)
+			}
+			var payload eventqueue.AlarmCancelledPayload
+			if err := json.Unmarshal([]byte(event.PayloadJSON), &payload); err != nil || payload.AlarmID != alarm.ID || payload.Outcome != terminal.outcome {
+				t.Fatalf("result = %+v, want %v, err = %v", payload, terminal.outcome, err)
+			}
+			var delivery model.AgentEventBuffer
+			if err := db.Where("event_id = ? AND person_id = ?", event.ID, 2).Take(&delivery).Error; err != nil {
+				t.Fatal(err)
+			}
+			var stored model.Alarm
+			if err := db.First(&stored, alarm.ID).Error; err != nil || stored.Status != terminal.status {
+				t.Fatalf("terminal alarm = %+v, err = %v", stored, err)
+			}
+			if err := db.First(&act, act.ID).Error; err != nil || act.Status != model.ActionStatusEnded {
+				t.Fatalf("cancel action = %+v, err = %v", act, err)
+			}
+		})
+	}
+}
+
+func TestConcurrentCancellationsReportWinnerAndAlreadyCancelled(t *testing.T) {
+	db := deliveryDB(t)
+	connections, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	connections.SetMaxOpenConns(2)
+	alarm := model.Alarm{PersonID: 2, Reminder: "Cancel once", TriggerAt: time.Now().Add(time.Hour)}
+	if err := db.Create(&alarm).Error; err != nil {
+		t.Fatal(err)
+	}
+	actions := make([]model.Action, 2)
+	for i := range actions {
+		actions[i] = model.Action{DecisionID: 6, Type: model.ActionTypeCancelAlarm, Status: model.ActionStatusInProgress}
+		if err := db.Create(&actions[i]).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := make(chan struct{})
+	results := make(chan error, len(actions))
+	for _, act := range actions {
+		go func() {
+			<-start
+			results <- cancelAlarm(2, act.ID, alarm.ID)
+		}()
+	}
+	close(start)
+	for range actions {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	outcomes := make(map[model.AlarmCancellationOutcome]int)
+	for _, act := range actions {
+		var effects []model.ActionEffect
+		if err := db.Where("action_id = ?", act.ID).Find(&effects).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, effect := range effects {
+			if effect.EffectType != model.ActionEffectSelfHeldEvent {
+				continue
+			}
+			var event model.Event
+			if err := db.First(&event, effect.EffectID).Error; err != nil {
+				t.Fatal(err)
+			}
+			var payload eventqueue.AlarmCancelledPayload
+			if err := json.Unmarshal([]byte(event.PayloadJSON), &payload); err != nil || payload.AlarmID != alarm.ID {
+				t.Fatalf("result = %+v, err = %v", payload, err)
+			}
+			outcomes[payload.Outcome]++
+		}
+	}
+	if len(outcomes) != 2 || outcomes[model.AlarmCancellationSucceeded] != 1 || outcomes[model.AlarmCancellationAlreadyCancelled] != 1 {
+		t.Fatalf("concurrent outcomes = %v", outcomes)
+	}
+	var effects int64
+	if err := db.Model(&model.ActionEffect{}).Where("effect_type = ? AND effect_id = ?", model.ActionEffectAlarmCancellation, alarm.ID).Count(&effects).Error; err != nil || effects != 1 {
+		t.Fatalf("cancellation effects = %d, err = %v", effects, err)
 	}
 }
 
