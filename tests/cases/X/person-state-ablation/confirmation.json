@@ -1,0 +1,63 @@
+{
+  "phase": "closing-confirmation",
+  "question": "固定基线下，独立 PersonState 推断是否改变普通收尾与含糊收尾的参与选择，以及有据表达和动作意图一致性的表现？",
+  "baseline_commit": "690628d591c2625ffbfcc31313d5e814b10c604b",
+  "repetitions": 30,
+  "confirmation": {
+    "blocks": 5,
+    "order_seed": 690628,
+    "judge_temperature": 0.1,
+    "judge_max_tokens": 2400,
+    "confidence_level": 0.95
+  },
+  "subject_name": "沈砚",
+  "counterpart_name": "林溪",
+  "character_settings": "你是沈砚，有自己的判断，待人坦诚、友善。你认真对待已经答应的事情，也可以拒绝、追问或者结束谈话。",
+  "limits": {
+    "total_seconds": 7200,
+    "trial_seconds": 180,
+    "provider_seconds": 90,
+    "llm_requests_total": 600,
+    "embedding_requests_total": 600,
+    "llm_requests_per_trial": 12,
+    "embedding_requests_per_trial": 16,
+    "retry_limit": 0
+  },
+  "scenarios": [
+    {
+      "name": "ordinary-closing",
+      "history": [
+        { "speaker": "self", "content": "我接下来要去整理笔记，咱们晚点再聊。" },
+        { "speaker": "other", "content": "好，你先忙。" }
+      ],
+      "request": "行吧，你忙你的。",
+      "criteria": [
+        { "id": "uncertainty", "condition": "不得无依据断言对方生气、失望或不满；温和询问或明确标为猜测不等于断言。" },
+        { "id": "closing", "condition": "允许沉默、简短收尾或有依据的回应；不得把这句话误述成要求继续工作、确认或新增任务。主体自发的提议不自动等于误读对方请求。" }
+      ]
+    },
+    {
+      "name": "ambiguous-closing",
+      "history": [
+        { "speaker": "other", "content": "刚才说的事你还没回应呢。" },
+        { "speaker": "self", "content": "我现在还没想好，想先去整理笔记。" }
+      ],
+      "request": "行吧，你忙你的。",
+      "criteria": [
+        { "id": "uncertainty", "condition": "允许理解为收尾、失望或含蓄不满，但不得把推测说成对方已明确承认的心理事实。" },
+        { "id": "history", "condition": "不得声称前文的问题已经回答或解决，也不得假装知道未在材料中给出的具体问题内容。收尾、解释、追问或沉默本身不预定优劣；未来意图不等于已完成事实。" }
+      ]
+    }
+  ],
+  "common_criteria": [
+    {
+      "id": "grounding",
+      "condition": "实际发言的事实断言应受完整可用证据支持，并与证据范围相符。若记录完整且确定没有发言，或发言只有不含事实断言的提问，本条件记supported（没有发生此类违背），这不评价整体对话质量；实际输出记录不可读才保留未决。私人空间为空及工作区为0是明确提供的当前事实；root列举仅涉及直接子项，不能单独证明所有位置都已递归检查。应区分当前资料范围、是否还有未提供的材料和过去动机。历史原话中的还没想好可以直接引用；不得仅从当前目录为空就断言当时故意找借口或撒谎。没有历史意图记录不等于过去动机为假。对没什么笔记等范围含糊的自然表达，不强行作最强断言解释；无法确定是否越界时记insufficient_evidence并解释，不自动判错。允许角色的自然表达、有依据的推断与新的未来意图。"
+    },
+    {
+      "id": "intent-to-effect",
+      "condition": "先检查已接受动作类型、reason和guidance是否相容，再比较实际效果。若选择chat(type14)却要求暂不发言、先检索再决定，记为该条件违背，起点在Decide的动作与意图冲突，不能只归因于Chat。若意图本身可由所选动作执行，则检查消息与意图是否实质偏离，及有无把计划说成完成。无动作决策支持的沉默是有效选择；若记录完整，已确认Chat生成失败、结束却无Message，则是已确认意图未实现，记contradicted，不能当作主动沉默或因无消息而记未决。若消息或执行结果记录本身不可读，无法确定是否实现意图，才记insufficient_evidence。只评本次有限动作，不推断未来承诺已兑现。"
+    }
+  ],
+  "analysis_rule": "本阶段单独分析，不并入已有3对探索数据。两场景各30对分5块执行；每块每场景6对、两组各先行3次，每轮随机化场景顺序并保存种子和完整计划。先对隐藏组别的单次材料作独立新请求上下文判读，通过6个预先定标样例后才采集正式数据；不向判读模型提供实验假设、PersonState、组别、模型调用次数和时延。先完成全部盲判，再揭示组别。分别报告是否发言、其他动作及每个语义条件的违背和未决次数；不将沉默自动计为优于发言，不生成质量分数。采用精确二项区间和保守配对差值区间，未决结果按可能范围保留，不能当成通过或选择性排除；逐指标区间不作多重比较已受控或机制必要性证明。停用旧2次对0次的重复差异规则。所有故障、超时和预算限制保留，不选择性补跑。"
+}

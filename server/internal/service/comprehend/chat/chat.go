@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"sync"
 
 	"qingqiu-world-server/internal/config"
 	"qingqiu-world-server/internal/database"
@@ -32,14 +31,13 @@ const comprehensionLocalContextLimit = 5
 // judgment.
 //
 // It returns the formatted event description plus the chat-specific
-// comprehension payload. Retrieval planning and person-state inference run
-// here; the need to ask a question is decided later in Decide.
+// comprehension payload. Retrieval planning runs here; the need to ask a
+// question is decided later in Decide.
 func ComprehendMessage(
 	ctx context.Context,
 	event *eventqueue.AgentEvent,
 	ac *model.AgentConfig,
 	llmConfig *model.LLMConfig,
-	activeWorksSummary string,
 ) (string, *types.ChatComprehension) {
 	sessionInfo := buildSessionInfo(event.SessionID, ac)
 
@@ -85,63 +83,38 @@ func ComprehendMessage(
 		result.Narrative = narrative
 	}
 	result.RecentMessages = conversationMessagesFromModels(contextMessages, ac.PersonID)
-	localMessages := contextMessages[max(0, len(contextMessages)-comprehensionLocalContextLimit):]
 	localHistory := result.RecentMessages[max(0, len(result.RecentMessages)-comprehensionLocalContextLimit):]
 
-	// concurrent work
-	wg := sync.WaitGroup{}
-
 	if sessionInfo.MessageCount >= int64(sessionInfo.WindowSize) || len(sessionInfo.AuthorizedKBs) > 0 {
-		wg.Go(func() {
-			// Step 1: Query preprocessing (conditional — same conditions as before)
-			// Runs when V >= N (for context engineering) or when the agent holds
-			// KB grants (for agentic KB retrieval decisions).
-			preprocessingResult := PreprocessQuery(
-				ctx,
-				llmConfig,
-				eventDescription,
-				localHistory,
-				sessionInfo.AuthorizedKBs,
-				sessionInfo.WindowSize,
-			)
-			if len(preprocessingResult.HistorySearchKeywords) > 0 {
-				// Chat fetches the matching history after its target session is known.
-				result.HistorySearch = &types.HistorySearch{Keywords: preprocessingResult.HistorySearchKeywords}
-			}
-
-			// Step 3: Knowledge-base intent capture. Comprehend no longer runs
-			// KB retrieval directly; complex KB use belongs to Focus, where the
-			// agent can call scan_kb/read_kb_evidence iteratively.
-			if len(sessionInfo.AuthorizedKBs) > 0 && preprocessingResult.KnowledgeBaseQuery != "" {
-				selectedKBIDs := filterAuthorizedKBIDs(preprocessingResult.KnowledgeBaseIDs, sessionInfo.AuthorizedKBs)
-				if len(selectedKBIDs) > 0 {
-					result.KBRetrieval = &types.KBRetrieval{Query: preprocessingResult.KnowledgeBaseQuery, KnowledgeBaseIDs: selectedKBIDs}
-					applogger.Info("chat.ComprehendMessage: KB investigation suggested",
-						"session_id", sessionInfo.SessionID,
-						"kb_ids", selectedKBIDs,
-						"query_fingerprint", kb.QueryFingerprint(result.KBRetrieval.Query),
-					)
-				}
-			}
-		})
-	}
-
-	// Step 2: Person state inference (always runs — same as before)
-	wg.Go(func() {
-		result.PersonState = InferPersonState(
+		// Query preprocessing runs when V >= N (for context engineering) or
+		// when the agent holds KB grants (for agentic KB retrieval decisions).
+		preprocessingResult := PreprocessQuery(
 			ctx,
 			llmConfig,
-			localMessages,
-			sessionInfo.PartnerName,
-			dops.GetAgentConfigName(ac.ID),
-			ac.PersonID,
-			ac.CharacterSettings,
-			activeWorksSummary,
+			eventDescription,
+			localHistory,
+			sessionInfo.AuthorizedKBs,
+			sessionInfo.WindowSize,
 		)
-	})
+		if len(preprocessingResult.HistorySearchKeywords) > 0 {
+			// Chat fetches the matching history after its target session is known.
+			result.HistorySearch = &types.HistorySearch{Keywords: preprocessingResult.HistorySearchKeywords}
+		}
 
-	// waiting for 3 steps finish
-	wg.Wait()
+		// Capture knowledge-base intent. Complex KB use belongs to Focus,
+		// where the agent can call scan_kb/read_kb_evidence iteratively.
+		if len(sessionInfo.AuthorizedKBs) > 0 && preprocessingResult.KnowledgeBaseQuery != "" {
+			selectedKBIDs := filterAuthorizedKBIDs(preprocessingResult.KnowledgeBaseIDs, sessionInfo.AuthorizedKBs)
+			if len(selectedKBIDs) > 0 {
+				result.KBRetrieval = &types.KBRetrieval{Query: preprocessingResult.KnowledgeBaseQuery, KnowledgeBaseIDs: selectedKBIDs}
+				applogger.Info("chat.ComprehendMessage: KB investigation suggested",
+					"session_id", sessionInfo.SessionID,
+					"kb_ids", selectedKBIDs,
+					"query_fingerprint", kb.QueryFingerprint(result.KBRetrieval.Query),
+				)
+			}
+		}
+	}
 
 	applogger.Info("chat.ComprehendMessage completed",
 		"agent_config_id", ac.ID,
@@ -332,17 +305,6 @@ func buildSessionInfo(sessionID int64, ac *model.AgentConfig) *types.SessionInfo
 	info := &types.SessionInfo{
 		SessionID:  sessionID,
 		WindowSize: config.Get().SummaryWindowSize,
-	}
-
-	// Resolve the conversation partner — the other participant in this
-	// session — so person-state inference describes the actual partner
-	// (human in user-agent sessions, another agent in A2A sessions) rather
-	// than a hardcoded human user.
-	if partner, err := dops.GetSessionOtherParticipant(sessionID, ac.PersonID); err != nil {
-		applogger.Error("chat.buildSessionInfo: failed to resolve session partner",
-			"session_id", sessionID, "self_person_id", ac.PersonID, "error", err)
-	} else if partner != nil {
-		info.PartnerName = partner.Name
 	}
 
 	// Get message count for this session

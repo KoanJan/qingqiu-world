@@ -25,13 +25,12 @@ func Comprehend(
 	event *eventqueue.AgentEvent,
 	ac *model.AgentConfig,
 	llmConfig *model.LLMConfig,
-	activeWorksSummary string,
 ) (*types.Comprehension, error) {
 	c := &types.Comprehension{}
 	switch event.Type {
 	case eventqueue.EventTypeNewPrivateChatMessage:
 		c.Type = types.ComprehensionTypeChat
-		c.EventDescription, c.Chat = chat.ComprehendMessage(ctx, event, ac, llmConfig, activeWorksSummary)
+		c.EventDescription, c.Chat = chat.ComprehendMessage(ctx, event, ac, llmConfig)
 	case eventqueue.EventTypeBiography:
 		// A biography is a self-orienting fact, not a message from another
 		// party. Its comprehension is the event description itself — no LLM

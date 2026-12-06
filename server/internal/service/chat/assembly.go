@@ -2,7 +2,7 @@
 //
 // This package provides the context assembly services that build the LLM message
 // sequence from various context sources: summaries, narratives, retrieval results,
-// person state, and focused-work results. It matches Python's chat/context module.
+// and focused-work results. It matches Python's chat/context module.
 package chat
 
 import (
@@ -22,9 +22,7 @@ import (
 //   - "Background context from earlier" and "Recent conversation" create temporal flow
 //   - Segments section uses narrative transition to reduce abruptness
 //   - Metadata (message numbers) preserved for debugging and context clarity
-//   - User state placed in instruction area (after narrative, before response directive)
-//     to preserve narrative flow while guiding response strategy
-//   - Guidance (from Decide phase) placed after person state, before response directive,
+//   - Guidance (from Decide phase) placed before the response directive,
 //     representing the agent's self-instruction on what to do
 const oneBigMessageTemplate = `%s%sBackground context from earlier in the conversation:
 
@@ -36,7 +34,7 @@ Recent conversation:
 
 ---
 
-%s%s%s%sYou are talking to %s. Address them directly. Use the same language as the conversation.
+%s%s%sYou are talking to %s. Address them directly. Use the same language as the conversation.
 
 Your listener can see the conversation above — they already know what was said. Only say what they genuinely need to hear from you right now. Keep your reply brief — use the fewest words needed to express what you mean. Express yourself naturally in your character's voice; don't restate facts or greetings the listener already has. Do not use parenthetical action descriptions or non-verbal content. This is one conversational turn, not a document: make it natural to read or hear, and do not paste a full report, table, or file into the message. Acknowledge feelings, small talk, and jokes in context; ask about a specific missing reference only if you cannot otherwise continue. Everything you say must be grounded in facts. Saying something without factual basis is lying. If you don't know why something happened, say you don't know. Do not fabricate reasons to fill narrative gaps, unless you are doing so deliberately with a clear purpose.`
 
@@ -49,7 +47,7 @@ const oneBigMessageNoStoryTemplate = `%s%sConversation record:
 
 ---
 
-%s%s%s%sYou are talking to %s. Address them directly. Use the same language as the conversation.
+%s%s%sYou are talking to %s. Address them directly. Use the same language as the conversation.
 
 Your listener can see the conversation above — they already know what was said. Only say what they genuinely need to hear from you right now. Keep your reply brief — use the fewest words needed to express what you mean. Express yourself naturally in your character's voice; don't restate facts or greetings the listener already has. Do not use parenthetical action descriptions or non-verbal content. This is one conversational turn, not a document: make it natural to read or hear, and do not paste a full report, table, or file into the message. Acknowledge feelings, small talk, and jokes in context; ask about a specific missing reference only if you cannot otherwise continue. Everything you say must be grounded in facts. Saying something without factual basis is lying. If you don't know why something happened, say you don't know. Do not fabricate reasons to fill narrative gaps, unless you are doing so deliberately with a clear purpose.`
 
@@ -104,19 +102,8 @@ func formatSegmentsSection(relevantSegments []comprehendTypes.Segment) string {
 	return fmt.Sprintf("Some additional details from earlier conversations that may be relevant:\n\n%s\n\n", strings.Join(segmentsText, "\n"))
 }
 
-// formatPersonStateInstruction formats person state as natural language instruction.
-// Placed in the instruction area (after narrative, before response directive)
-// to preserve narrative flow while guiding response strategy.
-// Returns "{description}\nAdjust your response tone, detail level, and strategy accordingly.\n\n" or empty string.
-func formatPersonStateInstruction(personStateDescription string) string {
-	if personStateDescription == "" {
-		return ""
-	}
-	return fmt.Sprintf("%s\nAdjust your response tone, detail level, and strategy accordingly.\n\n", personStateDescription)
-}
-
 // formatGuidanceSection formats the Decide phase's execution intent as a
-// self-instruction section. Placed after person state and before the response
+// self-instruction section. Placed before the response
 // directive. The guidance is written in first-person as the character's own
 // internal intention — a self-directed thought, not an external command.
 // Returns "[Your Intention]\n{guidance}\n\n" or empty string.
@@ -178,12 +165,10 @@ func formatFocusedWorkResultSection(focusedWorkResult *FocusedWorkResultForAssem
 //   - recentMessages: recent completed messages (including trigger_message as the latest)
 //   - relevantSegments: RAG-retrieved historical segments (independent section)
 //   - summaryVersion: version number of the summary (covers messages 1 to summaryVersion)
-//   - personStateDescription: natural language description of inferred person state,
-//     placed in instruction area to guide response strategy
 //   - focusedWorkResult: agent execution result for world-interaction work,
 //     provides execution status and results for LLM to formulate response
 //   - guidance: execution intent from the Decide phase, placed as self-instruction
-//     after person state and before the response directive
+//     before the response directive
 func assembleContext(
 	characterSettings string,
 	entityProfiles string,
@@ -191,7 +176,6 @@ func assembleContext(
 	recentMessages []model.Message,
 	relevantSegments []comprehendTypes.Segment,
 	summaryVersion int,
-	personStateDescription string,
 	focusedWorkResult *FocusedWorkResultForAssembly,
 	partnerName string,
 	selfName string,
@@ -199,7 +183,6 @@ func assembleContext(
 	guidance string,
 ) []llm.Message {
 	characterSection := formatCharacterSection(selfName, characterSettings)
-	personStateInstruction := formatPersonStateInstruction(personStateDescription)
 	focusedWorkResultSection := formatFocusedWorkResultSection(focusedWorkResult)
 	guidanceSection := formatGuidanceSection(guidance)
 
@@ -228,7 +211,6 @@ func assembleContext(
 			dialogSection,
 			segmentsSection,
 			focusedWorkResultSection,
-			personStateInstruction,
 			guidanceSection,
 			partnerName,
 		)
@@ -239,7 +221,6 @@ func assembleContext(
 			dialogSection,
 			segmentsSection,
 			focusedWorkResultSection,
-			personStateInstruction,
 			guidanceSection,
 			partnerName,
 		)
@@ -252,7 +233,6 @@ func assembleContext(
 
 	applogger.Info("Assembled context",
 		"message_count", len(messages),
-		"has_person_state", personStateDescription != "",
 		"has_focused_work_result", focusedWorkResult != nil,
 		"segments", len(relevantSegments),
 	)

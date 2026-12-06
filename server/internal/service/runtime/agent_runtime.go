@@ -353,7 +353,7 @@ func (r *agentRuntime) handleEvent(ctx context.Context, event *eventqueue.AgentE
 	situation := buildExternalSituation(event, nil, state.Energy, "")
 	populateGeneralSituation(r.agentPersonID, situation)
 	situation.Subject.ExecutionSlotSummary = r.executionSlotSummary()
-	c, err := comprehend.Comprehend(ctx, event, &a.Config, &a.LLM, situation.Subject.ActiveWorksSummary)
+	c, err := comprehend.Comprehend(ctx, event, &a.Config, &a.LLM)
 	if err != nil {
 		applogger.Error("handleEvent: comprehension failed", "person_id", r.agentPersonID, "error", err)
 		return true
@@ -951,7 +951,6 @@ func (r *agentRuntime) executeChat(ctx context.Context, situation *Situation, pl
 	var readMessageRange [2]int64
 	if event != nil && event.SessionID == targetSessionID && comprehension != nil && comprehension.Chat != nil {
 		chatCtx = &chat.ChatContext{
-			PersonState:     comprehension.Chat.PersonState,
 			HistoryKeywords: historyKeywords(comprehension.Chat.HistorySearch),
 			KBSegments:      kbSegments(comprehension.Chat.KBRetrieval),
 		}

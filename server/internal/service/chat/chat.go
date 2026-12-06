@@ -4,7 +4,6 @@
 // function directly. No struct instances need to be created or passed around.
 //
 // The pipeline includes:
-//   - User state inference (including needs_world_interaction detection)
 //   - Query preprocessing (retrieval routing and RAG optimization)
 //   - Agent execution for world-interaction requests
 //   - Context engineering (summary, retrieval, assembly)
@@ -77,7 +76,6 @@ func ExecuteChat(
 	}
 
 	if chatCtx != nil {
-		p.personStateResult = chatCtx.PersonState
 		p.historySegments = chatCtx.HistorySegments
 		p.historyKeywords = chatCtx.HistoryKeywords
 		p.kbSegments = chatCtx.KBSegments
@@ -123,7 +121,7 @@ func ExecuteChat(
 		}
 	}
 
-	// Comprehend supplied inference and KB context. The target-session history
+	// Comprehend supplied retrieval hints and KB context. The target-session history
 	// lookup above is the only deferred read before assembly and response.
 
 	messages, earlyContent, earlyReturn := p.assembleContext(ctx)
@@ -145,12 +143,10 @@ func ExecuteChat(
 // All fields are optional — only guidance (passed as a separate parameter) is
 // semantically required. The caller populates different subsets depending on
 // the chat trigger path:
-//   - External events in the same session: PersonState, HistoryKeywords, KBSegments
+//   - External events in the same session: HistoryKeywords, KBSegments
 //   - Focused-work completion: FocusedWorkResult set alongside external event fields
 //   - Heartbeat (autonomous): nil (guidance alone drives the chat)
 type ChatContext struct {
-	// PersonState is the inferred state of the other participant.
-	PersonState *comprehendTypes.PersonState
 	// HistorySegments are RAG-retrieved chat history fragments.
 	HistorySegments []comprehendTypes.Segment
 	// HistoryKeywords are searched only after the target session is selected.

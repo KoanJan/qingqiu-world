@@ -1277,15 +1277,6 @@ func buildChatComprehensionContext(chatComprehension *comprehendTypes.ChatCompre
 
 	var parts []string
 
-	if chatComprehension.PersonState != nil {
-		if purpose := chatComprehension.PersonState.Purpose.Description(); purpose != "" {
-			parts = append(parts, "Possible conversational purpose: "+purpose)
-		}
-		if chatComprehension.PersonState.Situation != "" {
-			parts = append(parts, fmt.Sprintf("Possible situation inferred during comprehension: %s", chatComprehension.PersonState.Situation))
-		}
-	}
-
 	if chatComprehension.KBRetrieval != nil && chatComprehension.KBRetrieval.Query != "" {
 		parts = append(parts, fmt.Sprintf(
 			"Suggested knowledge-base search: %q (knowledge_base_ids=%v).",

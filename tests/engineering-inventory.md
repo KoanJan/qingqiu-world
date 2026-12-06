@@ -40,7 +40,7 @@ These tests stay beside the code they verify. The links identify concrete assert
 | S | [overdue-alarm-after-restart](cases/S/overdue-alarm-after-restart/README.md) | Scripted chat creation, owned process stop, transactional whole-history time shift and same-binary restart; deterministic provenance and temporal checks precede semantic judgment of the overdue reminder. |
 | S | [relay-message-to-person](cases/S/relay-message-to-person/README.md) | Checks a chat request's path to the named recipient and delivery of the requested message details. Semantic criteria still require judgment after mechanical capture. |
 
-There is no executable [X case](cases/X/README.md) yet. The [experiment standard](../spec/development/testing/experiments.md) is preliminary and awaits a trial with a defined comparison, repeated runs, and reviewed analysis and evidence requirements.
+The first [X case, person-state-ablation](cases/X/person-state-ablation/README.md), exports baseline 690628d… and generates a temporary nil-PersonState arm through a checked case-owned script. Its initial protocol declares seven short-dialogue conditions and three paired repetitions; its separate closing follow-up declares thirty pairs for each of two conditions. Both retain provider caps and evidence-backed analysis. Local execution reports establish actual outcomes; this inventory does not claim success. The [experiment standard](../spec/development/testing/experiments.md) defines minimum evidence requirements informed by this case; its specific methods do not become requirements for all X cases, and X is not a routine quality or acceptance gate.
 
 ## Known Verification Boundaries
 

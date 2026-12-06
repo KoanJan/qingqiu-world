@@ -6,11 +6,7 @@
 // reference them without creating an import cycle.
 package types
 
-import (
-	"fmt"
-	"strings"
-	"time"
-)
+import "time"
 
 // ComprehensionType identifies which event-type-specific comprehension a
 // Comprehension holds.
@@ -66,10 +62,6 @@ type ChatComprehension struct {
 	HistorySearch *HistorySearch
 	// KBRetrieval carries independent knowledge-base lookup context.
 	KBRetrieval *KBRetrieval
-
-	// PersonState holds the inferred state of the other party
-	// (emotion, purpose, situation).
-	PersonState *PersonState
 
 	// Narrative is the cached background of this conversation, when available.
 	// It is an interpretation of older messages, not a record of recent speech.
@@ -128,12 +120,6 @@ type SessionInfo struct {
 	// decision input (which KBs may be searched) and the enforcement set for
 	// retrieval (only granted KBs can actually be searched).
 	AuthorizedKBs []KBDescriptor
-	// PartnerName is the name of the conversation partner — the other
-	// participant in this session, resolved from participant_sessions.
-	// This is the actual person the agent is talking to (human in user-agent
-	// sessions, another agent in A2A sessions), replacing a former hardcoded
-	// human-user assumption that broke A2A addressing.
-	PartnerName string
 }
 
 // KBDescriptor is the minimal knowledge-base metadata used by the
@@ -158,82 +144,4 @@ type Segment struct {
 	MessageID int64  `json:"message_id"`
 	Content   string `json:"content"`
 	Source    int    `json:"source"`
-}
-
-// PersonState represents the inferred person state from conversation context.
-//
-// Three-dimensional model:
-//   - Emotion: person's current emotional state (affects response tone)
-//   - Purpose: a coarse guess about the latest message's conversational goal
-//   - Situation: person's physical context (affects response constraints)
-//
-// Field descriptions serve dual purpose:
-//  1. Guide LLM structured output generation
-//  2. Provide natural language fragments for prompt template assembly
-type PersonState struct {
-	Emotion   string        `json:"emotion" jsonschema:"description=The person's current emotional state: calm for relaxed or neutral, anxious for worried or uneasy, frustrated for annoyed or impatient (e.g. repeated failed attempts), urgent for time-pressured or emergency, curious for inquisitive or exploratory,enum=calm,enum=anxious,enum=frustrated,enum=urgent,enum=curious,required"`
-	Purpose   PersonPurpose `json:"purpose" jsonschema:"description=Coarse purpose of the other person's latest message: 0 for other or unclear (including acknowledgments and closings without a new request); 1 for an explicit request for information or action (including advice or validation); 2 for expressing feelings without requesting a solution; 3 for social or non-goal-oriented chat. Do not force messages into a specific category.,enum=0,enum=1,enum=2,enum=3,required"`
-	Situation string        `json:"situation" jsonschema:"description=Brief natural language description of the person's physical context if inferable from the conversation, such as time of day, device, environment, or activity. Use unknown if not inferable. Examples: at work on desktop, late evening on mobile, in a meeting, commuting,required"`
-}
-
-// PersonPurpose is a coarse conversational cue, not a required reply policy.
-// Other is the zero value so absent or unclear purpose adds no prompt claim.
-type PersonPurpose int
-
-const (
-	PersonPurposeOther PersonPurpose = iota
-	PersonPurposeRequest
-	PersonPurposeExpressFeeling
-	PersonPurposeCasualChat
-)
-
-// Description returns a prompt-ready cue only when the category adds information.
-func (purpose PersonPurpose) Description() string {
-	switch purpose {
-	case PersonPurposeRequest:
-		return "requesting information or action"
-	case PersonPurposeExpressFeeling:
-		return "expressing feelings without requesting a solution"
-	case PersonPurposeCasualChat:
-		return "engaging in casual conversation"
-	default:
-		return ""
-	}
-}
-
-// Valid reports whether a purpose belongs to the LLM output contract.
-func (purpose PersonPurpose) Valid() bool {
-	return purpose >= PersonPurposeOther && purpose <= PersonPurposeCasualChat
-}
-
-// emotionDescriptions maps emotion codes to natural language descriptions.
-var emotionDescriptions = map[string]string{
-	"calm":       "calm and relaxed",
-	"anxious":    "anxious or worried",
-	"frustrated": "frustrated or impatient",
-	"urgent":     "under time pressure or in urgency",
-	"curious":    "curious and exploratory",
-}
-
-// ToNaturalLanguage converts the structured person state into a natural language description
-// suitable for injection into the prompt's instruction area.
-// personName is the actual name of the person (empty = no profile set).
-func (ps *PersonState) ToNaturalLanguage(personName string) string {
-	emotionDesc := ps.Emotion
-	if desc, ok := emotionDescriptions[ps.Emotion]; ok {
-		emotionDesc = desc
-	}
-	subject := personName
-
-	parts := []string{
-		fmt.Sprintf("%s appears %s", subject, emotionDesc),
-	}
-	if purposeDesc := ps.Purpose.Description(); purposeDesc != "" {
-		parts = append(parts, "is "+purposeDesc)
-	}
-	if ps.Situation != "" && ps.Situation != "unknown" {
-		parts = append(parts, fmt.Sprintf("is likely %s", ps.Situation))
-	}
-
-	return strings.Join(parts, ", ") + "."
 }

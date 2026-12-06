@@ -68,18 +68,3 @@ func TestDecideChatContextPreservesAntecedent(t *testing.T) {
 		t.Fatalf("own action context appeared before its message: %q", context)
 	}
 }
-
-// TestDecideChatContextOmitsOtherPurpose keeps an uncertain category from
-// becoming a false conversational-intent claim in the decision prompt.
-func TestDecideChatContextOmitsOtherPurpose(t *testing.T) {
-	comp := &comprehendTypes.ChatComprehension{
-		PersonState: &comprehendTypes.PersonState{Purpose: comprehendTypes.PersonPurposeOther},
-	}
-	if context := buildChatComprehensionContext(comp, 2); strings.Contains(context, "conversational purpose") {
-		t.Fatalf("other purpose was injected into Decide: %q", context)
-	}
-	comp.PersonState.Purpose = comprehendTypes.PersonPurposeRequest
-	if context := buildChatComprehensionContext(comp, 2); !strings.Contains(context, "requesting information or action") {
-		t.Fatalf("request purpose was omitted from Decide: %q", context)
-	}
-}
