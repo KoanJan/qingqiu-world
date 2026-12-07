@@ -46,7 +46,6 @@ type pipeline struct {
 	selfName        string // Agent's own name, for identity anchoring in chat generation
 
 	// Results from pipeline stages
-	personStateResult *comprehendTypes.PersonState
 	historySegments   []comprehendTypes.Segment
 	historyKeywords   []string
 	kbSegments        []comprehendTypes.Segment
@@ -84,7 +83,7 @@ func (p *pipeline) loadMessages() error {
 	}
 
 	// Resolve the conversation partner — the other participant in this
-	// session — so context assembly and person-state description refer to the
+	// session — so context assembly refers to the
 	// actual partner (human in user-agent sessions, another agent in A2A
 	// sessions) instead of a hardcoded human user.
 	if partner, err := dops.GetSessionOtherParticipant(p.session.ID, a.Person.ID); err != nil {
@@ -146,12 +145,6 @@ func (p *pipeline) assembleSimpleContext() ([]llm.Message, string, bool) {
 		p.partnerName,
 	)
 
-	// Convert person state to natural language description for prompt injection
-	var personStateDescription string
-	if p.personStateResult != nil {
-		personStateDescription = p.personStateResult.ToNaturalLanguage(p.partnerName)
-	}
-
 	messages := assembleContext(
 		characterSettings,
 		entityProfileSection,
@@ -159,7 +152,6 @@ func (p *pipeline) assembleSimpleContext() ([]llm.Message, string, bool) {
 		recentMessages,
 		p.kbSegments,
 		-1,
-		personStateDescription,
 		p.focusedWorkResult,
 		p.partnerName,
 		p.selfName,
@@ -204,12 +196,6 @@ func (p *pipeline) assembleEngineeredContext(ctx context.Context) ([]llm.Message
 	var backgroundStory string
 	if contextResult.Narrative != "" {
 		backgroundStory = contextResult.Narrative
-	}
-
-	// Convert person state to natural language description for prompt injection
-	var personStateDescription string
-	if p.personStateResult != nil {
-		personStateDescription = p.personStateResult.ToNaturalLanguage(p.partnerName)
 	}
 
 	// Signal narrative generation if recent messages have accumulated enough.
@@ -257,7 +243,6 @@ func (p *pipeline) assembleEngineeredContext(ctx context.Context) ([]llm.Message
 		contextResult.RecentMessages,
 		relevantSegments,
 		summaryVersion,
-		personStateDescription,
 		p.focusedWorkResult,
 		p.partnerName,
 		p.selfName,

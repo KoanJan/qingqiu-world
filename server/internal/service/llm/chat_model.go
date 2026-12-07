@@ -251,7 +251,7 @@ func (cm *ChatModel) buildRequest(messages []Message) openai.ChatCompletionReque
 // --- Public API methods ---
 
 // Chat sends a non-streaming chat completion request and returns the response content.
-// Used by services that need a single complete response: summary, narrative, person state, etc.
+// Used by services that need a single complete response: summary, narrative, etc.
 func (cm *ChatModel) Chat(ctx context.Context, messages []Message) (string, error) {
 	logMessages(messages)
 

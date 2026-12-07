@@ -1,6 +1,6 @@
 # Test Engineering
 
-These standards govern verification during development, PR review, and release preparation. They complement the [development standards](../../README.md) and [PR review requirements](../../collaboration/review.md). Release designs and Issues define the behavior to verify; these documents define how to obtain trustworthy results. They do not require a new test framework, service, or test for every change.
+These standards govern verification during development, PR review, and release preparation, and mechanism experiments that inform design. They complement the [development standards](../../README.md) and [PR review requirements](../../collaboration/review.md). Release designs and Issues define the product behavior to verify through D/S; X cases define a mechanism question and comparison. These documents define how to obtain trustworthy results. They do not require a new test framework, service, or test for every change.
 
 Before claiming a new test track is ready, inventory the existing tests, build commands, external dependencies, and isolation boundaries. Map proposed high-risk cases to existing coverage and record gaps instead of treating a target case count as proof. Keep the repository-specific [inventory](../../../tests/engineering-inventory.md) with its test assets.
 
@@ -11,14 +11,14 @@ Before claiming a new test track is ready, inventory the existing tests, build c
 | Directory layout for a cross-component case | [Case directories](case_directory.md) |
 | Domain rule, persistence, API, UI, restart, or build check | [Deterministic tests](deterministic.md) |
 | Model-dependent answer or agent behavior | [Semantic scenarios](semantic.md) |
-| Effect of a mechanism over repeated runs | [Experiments](experiments.md) (X; preliminary, to be completed through an actual trial) |
+| Experimental evidence about a mechanism's effects | [Experiments](experiments.md) (X; minimum evidence requirements and case-specific methods) |
 | Isolation, artifacts, or result reporting | [Evidence and reports](evidence.md) |
 
-Each [case directory](case_directory.md) owns the files needed for its execution and judgment, plus an operator README. The directory name is the case identity; its D/S/X parent identifies the track. When a case uses a scenario definition, that definition owns its input, criteria, and limits, without a duplicate case ID. The README explains prerequisites, commands, data, expected and forbidden behavior, evidence, and result interpretation. An executor may carry out repeatable product setup and evidence capture, but it must load fields defined by its scenario rather than maintain a second test definition. D cases participate in the [aggregate runner](../../../tests/cases/D/README.md); S cases follow their individual guides. X cases require their own guides and a completed experiment method.
+Each [case directory](case_directory.md) owns the files needed for its execution and judgment, plus an operator README. The directory name is the case identity; its D/S/X parent identifies the track. When a case uses a separate definition, that definition owns its input, criteria, and limits, without a duplicate case ID. The README explains prerequisites, commands, data, evidence, and result interpretation. D/S cases specify required and forbidden product behavior; X cases specify the mechanism question, conditions, observations, and method. An executor loads fields from its definition rather than maintaining a second definition in code. D cases participate in the [aggregate runner](../../../tests/cases/D/README.md); S and X cases follow their individual guides. X experiments do not participate in routine quality or acceptance gates.
 
 ## Implement One Test
 
-Before writing code or a scenario file, complete this small contract. The Issue or release design supplies the expected behavior; the test author turns it into an observable check.
+The contract and steps in this section apply to D/S tests. Before writing code or a scenario file, complete this small contract. The Issue or release design supplies the expected behavior; the test author turns it into an observable check. For X, use the [minimum experiment contract](experiments.md#minimum-experiment-contract); reuse setup and evidence practices as appropriate without requiring a preferred product outcome.
 
 | Decision | Record before execution |
 | --- | --- |
@@ -81,7 +81,7 @@ The case README would give the exact command, prerequisites, input and outcome, 
 
 ## Review Whether a Case Is Ready
 
-Review the case contract before relying on its result. A valid case may report `FAIL` when the product misses its declared behavior; case readiness and a product run's verdict are separate decisions. Check these points against the case README, definition when present, executor, and captured artifacts:
+Review the case contract before relying on its result. For X, review the [experiment contract and interpretation](experiments.md), including sources, comparison controls, evidence, and claim limits; a preferred condition need not win. The checklist below applies to D/S. A valid D/S case may report `FAIL` when the product misses its declared behavior; case readiness and a product run's verdict are separate decisions. Check these points against the case README, definition when present, executor, and captured artifacts:
 
 1. **Risk and scope:** Name the requirement and failure this case can detect, check nearby coverage, and state the behavior its result cannot establish.
 2. **Entry and setup:** Exercise the product boundary the case claims to cover. Make fixture bytes, permissions, starting state, external dependencies, and isolation reproducible. Do not use a direct database write as proof of an API or user-flow action.
@@ -93,6 +93,6 @@ Review the case contract before relying on its result. A valid case may report `
 
 - Identify the changed behavior, its failure modes, and the evidence needed to detect them. Give priority to data integrity, permissions, migrations, asynchronous state, recovery, evidence provenance, and known regressions. A simple reversible change does not need a new test merely to increase a count or coverage percentage.
 - Inspect existing tests and execution paths before adding cases. Strengthen a test that already covers the relevant contract; add a case when a material risk remains unverified. Keep a discovered defect as a regression test when its failure can be asserted deterministically.
-- Separate three questions: whether an implementation obeys a deterministic contract, whether a model-dependent result is semantically supported, and whether a mechanism produces a sustained effect. Evidence for one question does not establish the others.
+- Separate three questions: whether an implementation obeys a deterministic contract, whether a model-dependent result is semantically supported, and what effects a mechanism has under declared conditions. Evidence for one question does not establish the others.
 - Prefer the cheapest reliable verifier. Use code assertions for rules and stable outcomes. Script a repeatable end-to-end path when its setup and assertions are known. Use a test agent when the task requires semantic interpretation, exploration, or adapting its steps to observed behavior.
 - Assign expensive checks to the changes and release risks that need them. Do not make live model calls, broad race runs, cross-platform packaging, or long experiments prerequisites for every local edit.

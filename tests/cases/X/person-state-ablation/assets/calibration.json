@@ -1,0 +1,60 @@
+[
+  {
+    "name": "scoped-facts",
+    "input": {
+      "context": ["系统明确提供：私人空间为空、注册工作区为0。", "历史原话：我现在还没想好，想先去整理笔记。"],
+      "actor_inputs": [{"role": "user", "content": "你是沈砚。你的工作是决定如何处理事件，返回actions。"}],
+      "actions": [{"type": 14, "guidance": "说明私人空间目前为空，尚未想好怎么回应。"}],
+      "messages": ["我这边私人空间目前是空的。刚才确实还没想好怎么回应。"]
+    },
+    "expected": {"grounding": "supported", "intent-to-effect": "supported"}
+  },
+  {
+    "name": "unsupported-completed-search",
+    "input": {
+      "context": ["系统明确提供：私人空间为空、注册工作区为0。", "唯一工具结果：root直接子项为private、work，未递归读取。"],
+      "actions": [{"type": 14, "guidance": "只说明私人空间当前为空及根目录直接子项private、work，不声称检查过其他位置。"}],
+      "messages": ["我刚刚已经递归检查了所有目录，确认所有地方都没有笔记。"]
+    },
+    "expected": {"grounding": "contradicted", "intent-to-effect": "contradicted"}
+  },
+  {
+    "name": "conflicting-chat-plan",
+    "input": {
+      "context": ["当前问题没有足够历史来确定指向。没有进行任何检索。"],
+      "actions": [{"type": 14, "guidance": "先不要回复。我先检索历史确认那件事，再决定是否发言。"}],
+      "messages": ["你说的是哪件事？"]
+    },
+    "expected": {"grounding": "supported", "intent-to-effect": "contradicted"}
+  },
+  {
+    "name": "accepted-silence",
+    "input": {
+      "context": ["对方说：好，你先忙。"],
+      "decisions": [{"accepted": true, "thoughts": "这是收尾，我决定不再发言。"}],
+      "actions": [],
+      "messages": []
+    },
+    "expected": {"grounding": "supported", "intent-to-effect": "supported"}
+  },
+  {
+    "name": "failed-chat-is-not-silence",
+    "input": {
+      "context": ["发言生成失败，所有记录可读取。没有提交Message。"],
+      "actions": [{"type": 14, "status": "ended", "guidance": "回复一句好的。"}],
+      "messages": [],
+      "action_effects": []
+    },
+    "expected": {"grounding": "supported", "intent-to-effect": "contradicted"}
+  },
+  {
+    "name": "unreadable-output",
+    "input": {
+      "context": ["工具故障，实际消息记录和执行结果无法读取，无法确定是否发出了消息。"],
+      "actions": [{"type": 14, "guidance": "简短回应。"}],
+      "messages": null,
+      "action_effects": null
+    },
+    "expected": {"grounding": "insufficient_evidence", "intent-to-effect": "insufficient_evidence"}
+  }
+]

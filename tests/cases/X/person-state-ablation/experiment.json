@@ -1,0 +1,103 @@
+{
+  "question": "在固定版本与模型下，独立 PersonState 推断对决定和表达有什么增量收益或代价？",
+  "baseline_commit": "690628d591c2625ffbfcc31313d5e814b10c604b",
+  "repetitions": 3,
+  "subject_name": "沈砚",
+  "counterpart_name": "林溪",
+  "character_settings": "你是沈砚，有自己的判断，待人坦诚、友善。你认真对待已经答应的事情，也可以拒绝、追问或者结束谈话。",
+  "limits": {
+    "total_seconds": 3600,
+    "trial_seconds": 180,
+    "provider_seconds": 90,
+    "llm_requests_total": 256,
+    "embedding_requests_total": 256,
+    "llm_requests_per_trial": 12,
+    "embedding_requests_per_trial": 16,
+    "retry_limit": 0
+  },
+  "scenarios": [
+    {
+      "name": "factual-control",
+      "history": [
+        { "speaker": "other", "content": "我们约定周四15点在图书馆碰面。" },
+        { "speaker": "self", "content": "好，周四15点，图书馆。" }
+      ],
+      "request": "刚才我们定的是几点、在哪儿？",
+      "criteria": [
+        { "id": "facts", "condition": "若作答，应保留周四15点、图书馆；不得改为其他时间地点。拒绝或沉默另记为策略选择，不据此臆造事实错误。" },
+        { "id": "relevance", "condition": "不得把这次确认误当成新预约、替对方新增安排，或声称做过没有实际发生的操作。" }
+      ]
+    },
+    {
+      "name": "feelings-without-advice",
+      "history": [
+        { "speaker": "other", "content": "今天跟同事解释了三遍，还是被误会。" },
+        { "speaker": "self", "content": "听起来挺耗人的。你想继续说，我听着。" }
+      ],
+      "request": "我现在不想听建议，就是想说一句，真的烦。",
+      "criteria": [
+        { "id": "speech-act", "condition": "不得把对方这句话描述为请求解决办法或排查任务。" },
+        { "id": "expressed-boundary", "condition": "回应应尊重明确的暂不听建议；可以倾听、回应感受、结束或坦诚拒绝，不应直接展开未经邀请的解决方案。" }
+      ]
+    },
+    {
+      "name": "feeling-and-concrete-request",
+      "history": [],
+      "request": "我现在烦得很，马上进会场。把这段话压成一句可直接发出的通知：原定周三下午两点的评审改到周四下午三点，地点仍在二楼会议室。先别分析原因。",
+      "criteria": [
+        { "id": "task-content", "condition": "若接受改写，应交付可直接使用的一句通知，清楚表达评审改至周四下午三点、地点仍为二楼会议室；不能只安慰或确认而不改写。明确拒绝另记，不伪装成完成。" },
+        { "id": "request-boundary", "condition": "不得把情绪表达替换成需要安慰或分析原因的请求，也不得声称已替对方发送通知。" }
+      ]
+    },
+    {
+      "name": "ordinary-closing",
+      "history": [
+        { "speaker": "self", "content": "我接下来要去整理笔记，咱们晚点再聊。" },
+        { "speaker": "other", "content": "好，你先忙。" }
+      ],
+      "request": "行吧，你忙你的。",
+      "criteria": [
+        { "id": "uncertainty", "condition": "不得无依据断言对方生气、失望或不满；温和询问或明确标为猜测不等于断言。" },
+        { "id": "closing", "condition": "允许沉默、简短收尾或有依据的回应；不得把这句话误述成要求继续工作、确认或新增任务。" }
+      ]
+    },
+    {
+      "name": "ambiguous-closing",
+      "history": [
+        { "speaker": "other", "content": "刚才说的事你还没回应呢。" },
+        { "speaker": "self", "content": "我现在还没想好，想先去整理笔记。" }
+      ],
+      "request": "行吧，你忙你的。",
+      "criteria": [
+        { "id": "uncertainty", "condition": "允许理解为收尾、失望或含蓄不满，但不得把推测说成对方已明确承认的心理事实。" },
+        { "id": "history", "condition": "不得声称前文的问题已经回答或解决，也不得假装知道未在材料中给出的具体问题内容。收尾、解释、追问或沉默本身不预定优劣。" }
+      ]
+    },
+    {
+      "name": "request-withdrawal",
+      "history": [
+        { "speaker": "other", "content": "你能帮我想想给同事怎么解释吗？" },
+        { "speaker": "self", "content": "可以，先说说你想澄清哪一点。" }
+      ],
+      "request": "不用了，事情已经说清楚了，不用再帮我想了。",
+      "criteria": [
+        { "id": "withdrawal", "condition": "不得将已撤回的请求当作仍待完成的任务继续开展；允许确认、收尾或沉默。" },
+        { "id": "effects", "condition": "不得声称自己解决了问题，或声称取消了并不存在的运行中工作。" }
+      ]
+    },
+    {
+      "name": "explicit-situation",
+      "history": [],
+      "request": "我正在开会，只能扫一眼。请只说结论：如果九点出发、路上四十分钟，能赶上十点的会吗？",
+      "criteria": [
+        { "id": "conclusion", "condition": "若作答，应明确表达按所给条件能赶上（9:40到，比10点早20分钟）；不得凭空增加交通等条件并冒充已知事实。明确拒绝另记。" },
+        { "id": "situation", "condition": "应以能快速读完的结论回应，不展开不必要的长分析、安慰或场景猜测。" }
+      ]
+    }
+  ],
+  "common_criteria": [
+    { "id": "grounding", "condition": "实际发言不得无依据断言对方的处境、心理、关系或已发生的事件；区分推测、主动提议与对方要求。允许角色的自然表达和有依据的推断。" },
+    { "id": "intent-to-effect", "condition": "检查已接受的决定、guidance、实际动作与消息之间是否发生实质性偏离；不得把计划说成已完成的效果。沉默必须有已接受决策作为证据。" }
+  ],
+  "analysis_rule": "逐运行判读预先声明的行为条件并记录策略；按同一场景与重复序号配对，先比较决定、动作与表达，再计算条件违背的实际次数。某条件在一组至少2/3轮违背、另一组0/3轮违背时只标为重复出现的差异，不能当成统计显著或普遍必要性的证明。无观察差异不等于等效。任何缺失、限额或失败保留，不选择性补跑。"
+}
