@@ -18,6 +18,7 @@ import (
 	"qingqiu-world-server/internal/database"
 	"qingqiu-world-server/internal/model"
 	"qingqiu-world-server/internal/service/eventqueue"
+	"qingqiu-world-server/internal/service/llm"
 )
 
 // Comprehension preserves the observed conversation and runs a model only
@@ -96,6 +97,12 @@ func TestComprehendMessagePreservesContextAndRetrieval(t *testing.T) {
 				})
 			}))
 			t.Cleanup(modelServer.Close)
+			// The stub has known JSON-schema support. Load that fixture as at
+			// startup so capability discovery cannot leave an asynchronous DB
+			// write running after this subtest restores DB and removes its files.
+			create(&model.ModelCapability{BaseURL: modelServer.URL, ModelID: "fixture", SupportsJSONSchema: 1})
+			llm.LoadCapabilityCache()
+
 			description, result := ComprehendMessage(context.Background(),
 				&eventqueue.AgentEvent{Type: eventqueue.EventTypeNewPrivateChatMessage, SessionID: 10},
 				&model.AgentConfig{PersonID: 1},
