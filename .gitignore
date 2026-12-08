@@ -77,7 +77,7 @@ data/
 __pycache__/
 *.py[cod]
 
-
+# OpenClaw files
 IDENTITY.md
 SOUL.md
 USER.md
