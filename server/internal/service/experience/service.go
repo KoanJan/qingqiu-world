@@ -10,8 +10,10 @@ import (
 	applogger "qingqiu-world-server/internal/logger"
 	"qingqiu-world-server/internal/model"
 	"qingqiu-world-server/internal/notification"
+	"qingqiu-world-server/internal/service/embedding"
 	"qingqiu-world-server/internal/service/llm"
-	"qingqiu-world-server/internal/service/vectorutils"
+
+	"gorm.io/gorm"
 )
 
 // Package-level state for the experience system singleton.
@@ -19,10 +21,19 @@ var (
 	embeddingSvc *llm.EmbeddingService
 	// notificationPublisher is an output-only port. The experience singleton emits
 	// after persistence but never depends on SSE delivery succeeding.
-	notificationPublisher notification.Publisher = notification.NopPublisher{}
-	initOnce              sync.Once
-	ready                 atomic.Bool
+	notificationPublisher           notification.Publisher = notification.NopPublisher{}
+	initOnce                        sync.Once
+	ready                           atomic.Bool
+	backgroundJobs                  sync.WaitGroup
+	backgroundCtx, cancelBackground = context.WithCancel(context.Background())
 )
+
+// Shutdown cancels asynchronous ingestion and waits for ingestion and
+// reflection. The application first stops HTTP handlers and Agent runtimes.
+func Shutdown() {
+	cancelBackground()
+	backgroundJobs.Wait()
+}
 
 // Init sets the embedding service reference for the experience system.
 // Must be called once during application startup, before any experience operations.
@@ -40,6 +51,10 @@ func Init(es *llm.EmbeddingService, publisher notification.Publisher) {
 	})
 }
 
+func embeddingAvailable() bool {
+	return embedding.Available() || (!embedding.Managed() && embeddingSvc != nil)
+}
+
 func panicIfNotReady() {
 	if !ready.Load() {
 		panic("Experience system not initialized")
@@ -53,7 +68,12 @@ func panicIfNotReady() {
 //   - source=1 (Reflection): sourceID = session_id
 //   - source=2 (Learn):       sourceID = public_experience_id
 func createExperience(ctx context.Context, personID int64, source model.AgentExperienceSource, sourceID int64, title, description, whenToUse, guidelines, pitfalls, procedure string) (*model.AgentExperience, error) {
-	emb, err := embeddingSvc.EmbedSingle(ctx, description)
+	ctx, release, err := embedding.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	emb, err := embedding.EmbedSingle(ctx, description, embeddingSvc)
 	if err != nil {
 		return nil, fmt.Errorf("embed experience description: %w", err)
 	}
@@ -70,20 +90,17 @@ func createExperience(ctx context.Context, personID int64, source model.AgentExp
 		SourceID:    sourceID,
 	}
 
-	if err := database.DB.Create(exp).Error; err != nil {
-		return nil, fmt.Errorf("insert agent_experience: %w", err)
-	}
-
-	vec := &model.AgentExperienceVector{
-		ExperienceID: exp.ID,
-		Embedding:    vectorutils.Float32SliceToBlob(emb),
-	}
-	if err := database.DB.Create(vec).Error; err != nil {
-		applogger.Error("Failed to insert agent_experience_vector, orphaned experience row",
-			"experience_id", exp.ID,
-			"error", err,
-		)
-		return nil, fmt.Errorf("insert agent_experience_vector: %w", err)
+	if err := database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(exp).Error; err != nil {
+			return err
+		}
+		src := embedding.Source{Kind: model.EmbeddingAgentExperience, ID: exp.ID, Parts: []string{description}}
+		if err := embedding.Save(ctx, tx, src, [][]float32{emb}); err != nil {
+			return err
+		}
+		return embedding.RecordSourceChange(tx, src.Kind, src.ID, 0, false)
+	}); err != nil {
+		return nil, err
 	}
 
 	applogger.Info("AgentExperience created",
@@ -107,6 +124,11 @@ func createExperience(ctx context.Context, personID int64, source model.AgentExp
 // experience refines an existing one (update_exp_id > 0) rather than being a
 // new lesson.
 func updateExperience(ctx context.Context, expID, personID int64, title, description, whenToUse, guidelines, pitfalls, procedure string) error {
+	ctx, release, err := embedding.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	var exp model.AgentExperience
 	if err := database.DB.Where("id = ? AND person_id = ?", expID, personID).First(&exp).Error; err != nil {
 		return fmt.Errorf("experience not found: %w", err)
@@ -121,21 +143,31 @@ func updateExperience(ctx context.Context, expID, personID int64, title, descrip
 		"procedure":   procedure,
 	}
 
-	if err := database.DB.Model(&exp).Updates(updates).Error; err != nil {
-		return fmt.Errorf("update agent_experience: %w", err)
-	}
-
-	// Re-embed only when the description actually changed.
+	var vector []float32
 	if description != exp.Description {
-		emb, err := embeddingSvc.EmbedSingle(ctx, description)
+		vector, err = embedding.EmbedSingle(ctx, description, embeddingSvc)
 		if err != nil {
 			return fmt.Errorf("re-embed experience description: %w", err)
 		}
-		if err := database.DB.Model(&model.AgentExperienceVector{}).
-			Where("experience_id = ?", expID).
-			Update("embedding", vectorutils.Float32SliceToBlob(emb)).Error; err != nil {
-			return fmt.Errorf("update agent_experience_vector: %w", err)
+	}
+	if err := database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		update := tx.Model(&exp).Where("description=?", exp.Description).Updates(updates)
+		if update.Error != nil {
+			return update.Error
 		}
+		if update.RowsAffected != 1 {
+			return fmt.Errorf("experience changed before update")
+		}
+		if vector == nil {
+			return nil
+		}
+		src := embedding.Source{Kind: model.EmbeddingAgentExperience, ID: expID, Parts: []string{description}}
+		if err := embedding.Save(ctx, tx, src, [][]float32{vector}); err != nil {
+			return err
+		}
+		return embedding.RecordSourceChange(tx, src.Kind, src.ID, 0, false)
+	}); err != nil {
+		return err
 	}
 
 	applogger.Info("AgentExperience updated",

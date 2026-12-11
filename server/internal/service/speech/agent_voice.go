@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -230,7 +231,7 @@ func allowedVoiceSampleExtension(filename string) (string, error) {
 // voiceSampleRelativePath returns the content-addressed path shared by voice
 // versions that bind the same Agent sample to different renderers.
 func voiceSampleRelativePath(personID int64, extension, audioSHA256 string) string {
-	return filepath.Join("samples", fmt.Sprintf("%d", personID), audioSHA256[:16]+extension)
+	return path.Join("samples", fmt.Sprintf("%d", personID), audioSHA256[:16]+extension)
 }
 
 // writeVoiceSampleAudio publishes an immutable sample. Existing identical

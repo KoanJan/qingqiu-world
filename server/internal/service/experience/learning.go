@@ -37,7 +37,7 @@ type learnDecision struct {
 // frequency (every 30 ticks). Safe to call when the embedding service is
 // not configured — does nothing.
 func CheckLearning(ctx context.Context, personID int64) {
-	if embeddingSvc == nil {
+	if !embeddingAvailable() {
 		return
 	}
 

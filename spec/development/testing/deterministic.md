@@ -2,13 +2,21 @@
 
 Apply the [test contract and risk selection](README.md) before implementing a case. Record its result under [evidence and reports](evidence.md).
 
-For a case under `tests/cases/D/`, follow the [case directory layout](case_directory.md). Ordinary package and component tests stay beside their code. Run a D case through its own README when checking a specific behavior; run all D cases from the repository root with `npm --prefix tests run test:d`. The [aggregate runner](../../../tests/cases/D/README.md) returns nonzero when any case fails or lacks `scripts/run.ts`; each case writes its own run result under `<case>/reports/`.
+For a case under `tests/cases/D/`, follow the [case directory layout](case_directory.md). Ordinary package and component tests stay beside their code. Run a D case through its own README when checking a specific behavior. From the repository root, run the full D suite with `npm --prefix tests run test:d`. The [aggregate runner](../../../tests/cases/D/README.md) runs every D case with its declared prerequisites and reports each result. Each run writes its result under `<case>/reports/`.
 
 - Exercise domain rules, state transitions, permission boundaries, causal links, and failure behavior with executable assertions. Test observable behavior and invariants rather than incidental call counts or internal structure, unless those details are themselves the contract.
 - Use real temporary SQLite files for persistence, transaction, locking, and migration behavior. Verify upgrades from representative data at the latest released version and inspect historical associations; a fresh database alone does not prove upgrade safety. Follow [local data snapshot and restore](../../collaboration/local_data.md) when testing an active Issue against a developer's release baseline.
 - Test time, concurrency, cancellation, retries, and restart recovery at their observable boundaries. A fake clock or controlled failure may be used in test code when it makes the behavior reproducible. Fake model and embedding responses may verify orchestration and error handling; they do not demonstrate real model semantics or external API compatibility.
 - Keep test substitutes and failure controls in tests or test-only builds. Do not expose a production endpoint that can alter state solely for a test. Reuse existing test utilities when they express the same boundary; avoid a generic runner or shared abstraction before it solves repeated work.
 - Run the relevant tests, static checks, and builds for the affected code. A check designated as required must return failure when any of its required tests fail. Do not mask a failure as "pre-existing" inside a passing script. Diagnose it, repair it, or seek an explicit change to the required-check policy through project review; record the verification gap. Report skipped or unrun checks separately from passing checks.
+
+## Live embedding switch checks
+
+For the live embedding switch case, create two independently supplied configurations through the product API. Assert distinct configuration IDs, then verify the active configuration and each vector's ownership by ID. For each configuration, verify that the request and the measured and persisted vector length match its requested dimension.
+
+Configuration A reads `QINGQIU_TEST_EMBEDDING_BASE_URL`, `QINGQIU_TEST_EMBEDDING_MODEL_ID`, `QINGQIU_TEST_EMBEDDING_API_KEY`, and `QINGQIU_TEST_EMBEDDING_DIMENSION`. Configuration B reads the corresponding four names with the `_2` suffix. Check both sets for completeness and positive integer dimensions before starting the product or calling either provider. Both sets can use the same provider and model. Different dimensions make a fixture that checks changes in vector length as well as changes in configuration ID.
+
+The [embedding switch case](../../../tests/cases/D/embedding-config-switch/README.md) checks both configurations when run individually or as part of the D suite. Bound live calls, use synthetic inputs, and retain configuration IDs, request dimensions, observed vector lengths, and switch state as evidence. Keep credentials out of evidence.
 
 ## One Hypothetical D Case
 

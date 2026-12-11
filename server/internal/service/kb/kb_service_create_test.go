@@ -66,7 +66,7 @@ func TestCreateKnowledgeBaseLeavesNoRowOnStorageFailure(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("retry left %d KB records, want one", count)
 	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(kb.IndexFilePath), "vectors.db")); err != nil {
+	if _, err := os.Stat(vectorPath(kb.ID)); err != nil {
 		t.Fatalf("created KB has no vector storage: %v", err)
 	}
 }

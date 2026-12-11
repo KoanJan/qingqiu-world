@@ -831,8 +831,6 @@
   -webkit-backdrop-filter: blur(var(--glass-blur, 10px));
   border: 1px solid #e0e0e0;
   border-radius: 10px;
-  padding: 16px;
-  margin-bottom: 10px;
   transition: all 0.2s;
   position: relative;
 }
@@ -847,90 +845,98 @@
   grid-column: 1 / -1;
 }
 
-/* Two-column grid for row-style .item-card lists (LLM configs, public
-   experiences). Overrides .item-card's default margin-bottom since the
-   grid's gap handles spacing. */
-.list-grid-2 {
+.card-list-grid {
+  --card-list-gap: 10px;
+  --card-list-min-column-width: max(220px, calc((100% - 2 * var(--card-list-gap)) / 3));
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--card-list-min-column-width)), 1fr));
+  gap: var(--card-list-gap);
 }
 
-.list-grid-2 .item-card {
-  margin-bottom: 0;
-  /* Grid items default to min-width: auto, which means they can't shrink below
-     the width of their widest non-wrappable content. That blows the 1fr track
-     out and the card overflows the container. Force min-width: 0 so the item
-     honors the track width and lets inner text wrap/clamp. */
+.list-card {
+  display: flex;
+  flex-direction: column;
+  row-gap: 6px;
   min-width: 0;
-}
-
-/* Three-column grid for compact row-style cards (LLM configs). Each card is
-   fixed-height with two single-line fields (primary on top, secondary below);
-   both lines nowrap with ellipsis, and the secondary line carries a native
-   title so hovering reveals its full content. The action buttons occupy their
-   own full-width row at the bottom — mirroring .item-card-block's treatment
-   — instead of sitting to the right of the text, so the card reads symmetric
-   left/right rather than text-left + buttons-right. */
-.list-grid-3 {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-}
-
-/* Keep status badges and card actions apart in narrow settings windows. */
-@media (max-width: 760px) {
-  .list-grid-3 {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 520px) {
-  .list-grid-3 {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.list-grid-3 .item-card {
-  margin-bottom: 0;
-  min-width: 0;
-  height: 84px;
+  min-height: 84px;
   padding: 10px 16px;
 }
 
-/* Stack the text block above the actions row (column instead of row) so the
-   actions get their own line at the bottom. */
-.list-grid-3 .item-card-header {
-  height: 100%;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 4px;
+.list-card[data-clickable] {
+  cursor: pointer;
 }
 
-/* Text block takes the remaining height, pushing the actions row to the
-   bottom. */
-.list-grid-3 .item-card-info {
+.list-card[data-dimmed] {
+  opacity: 0.6;
+}
+
+.list-card-header {
+  display: flex;
+  flex: 1;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.list-card-info {
   flex: 1;
   min-width: 0;
 }
 
-.list-grid-3 .item-card-name {
+.list-card-title,
+.list-card-description {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 100%;
+}
+
+.list-card-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--color-text-primary);
   margin-bottom: 2px;
 }
 
-/* Override .item-card-desc's default 2-line line-clamp to a single
-   ellipsis line so the card stays exactly two text lines tall. */
-.list-grid-3 .item-card-desc {
-  display: block;
-  -webkit-line-clamp: unset;
-  -webkit-box-orient: unset;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.list-card-description {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.list-card-footer {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 24px;
+}
+
+.list-card-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.list-card-meta .ant-tag {
+  margin-inline-end: 0;
+}
+
+.list-card-meta-note {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.list-card-footer > .item-card-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-inline-start: auto;
+}
+
+@media (hover: none) {
+  .list-card-footer > .item-card-actions {
+    opacity: 1;
+  }
 }
 
 .item-card-block {
@@ -964,16 +970,18 @@
   margin-bottom: 8px;
 }
 
-/* Glass-style action buttons — bottom-right, absolute, hover reveal.
-   Unified pattern for all item cards (agents, KB, experiences, configs). */
 .item-card-actions {
-  position: absolute;
-  bottom: 4px;
-  right: 4px;
   display: flex;
   gap: 6px;
   opacity: 0;
   transition: opacity 0.15s;
+}
+
+.item-card-block > .item-card-actions,
+.kb-doc-item > .item-card-actions {
+  position: absolute;
+  bottom: 4px;
+  right: 4px;
   z-index: 1;
 }
 
@@ -1014,52 +1022,17 @@
   color: #ef4444;
 }
 
-.item-card-header {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-}
-
-.item-card-info {
-  flex: 1;
-  min-width: 0;
-}
-
-.item-card-name {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--color-text-primary);
-  margin-bottom: 4px;
-}
-
-.item-card-desc {
+.item-card-action-letter {
   font-size: 13px;
-  color: var(--color-text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  font-weight: 700;
 }
 
-/* Card meta cluster pinned to the header's top-right (index-type tag +
-   document count on KB cards). Single horizontal row keeps it short so it
-   never reaches the bottom-right hover action buttons. */
-.item-card-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-/* Drop antd Tag's trailing margin — the flex gap handles the spacing. */
-.item-card-meta .ant-tag {
-  margin-inline-end: 0;
-}
-
-.item-card-meta-note {
-  font-size: 12px;
-  color: var(--color-text-secondary);
+.embedding-probe-error {
+  margin: 0;
+  max-height: 12rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .session-item.active {
@@ -1167,6 +1140,48 @@
   text-align: center;
   padding: 40px;
   color: var(--color-text-placeholder);
+}
+
+.list-load-error-detail {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.config-form-modal-body {
+  --config-form-edge-shadow: color-mix(in srgb, var(--color-text-primary) 16%, transparent);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.config-form-scroll-area {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+
+.config-form-modal-body.has-scroll-above::before,
+.config-form-modal-body.has-scroll-below::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  z-index: 1;
+  height: 8px;
+  pointer-events: none;
+}
+
+.config-form-modal-body.has-scroll-above::before {
+  top: 0;
+  background: linear-gradient(to bottom, var(--config-form-edge-shadow), transparent);
+}
+
+.config-form-modal-body.has-scroll-below::after {
+  bottom: 0;
+  background: linear-gradient(to top, var(--config-form-edge-shadow), transparent);
 }
 
 /* Muted explanatory note shown at the top of a settings panel body. */

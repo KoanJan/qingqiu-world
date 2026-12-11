@@ -74,13 +74,10 @@ func GetPrivateLogPath(personID int64) string {
 func ResolveRegisteredPath(record model.Workspace) (string, error) {
 	root := GetAgentOwnedSpacePath(record.PersonID)
 	rel := filepath.Clean(record.RelativePath)
-	if rel == "." || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if rel == "." || !filepath.IsLocal(record.RelativePath) {
 		return "", fmt.Errorf("workspace %d has an invalid relative path", record.ID)
 	}
 	path := filepath.Join(root, rel)
-	if !pathWithin(path, root) {
-		return "", fmt.Errorf("workspace %d escapes its owner root", record.ID)
-	}
 	info, err := os.Lstat(path)
 	if err != nil {
 		return "", fmt.Errorf("workspace %d directory unavailable: %w", record.ID, err)
@@ -203,7 +200,7 @@ func CleanupUncommittedWorkspace(record model.Workspace) error {
 // validateNewWorkspacePath prevents cleanup or creation outside the numbered
 // work/ branch, including historical directories with a different identity.
 func validateNewWorkspacePath(record model.Workspace) error {
-	if record.PersonID <= 0 || record.ID <= 0 || record.RelativePath != filepath.Join("work", strconv.FormatInt(record.ID, 10)) {
+	if record.PersonID <= 0 || record.ID <= 0 || filepath.FromSlash(record.RelativePath) != filepath.Join("work", strconv.FormatInt(record.ID, 10)) {
 		return fmt.Errorf("Workspace %d has no valid new directory path", record.ID)
 	}
 	return nil
@@ -371,7 +368,7 @@ func pathWithin(path, root string) bool {
 		applogger.Error("aos: failed to compare paths", "path", path, "root", root, "error", err)
 		return false
 	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	return filepath.IsLocal(rel)
 }
 
 // InitAgentOwnedSpace creates the stable per-agent AOS skeleton.

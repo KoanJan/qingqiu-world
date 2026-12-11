@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 
+	"qingqiu-world-server/internal/database"
 	"qingqiu-world-server/internal/service/vectorutils"
 
 	_ "github.com/glebarez/go-sqlite/compat"
@@ -13,12 +14,17 @@ import (
 // vectorStore manages vector persistence in a per-KB SQLite file.
 // Each knowledge base has its own vectors.db containing a single vectors table.
 type vectorStore struct {
-	db *sql.DB
+	db       *sql.DB
+	configID int64
 }
 
 // newVectorStore opens or creates a vector store at the given SQLite file path.
 func newVectorStore(dbPath string) (*vectorStore, error) {
-	db, err := sql.Open("sqlite3", dbPath)
+	dsn, err := database.SQLiteFileURI(dbPath, "")
+	if err != nil {
+		return nil, fmt.Errorf("resolve vector store file URI: %w", err)
+	}
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open vector store: %w", err)
 	}
@@ -38,9 +44,12 @@ func ensureVectorTableSchema(db *sql.DB) error {
 	if _, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS vectors (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			chunk_id INTEGER NOT NULL UNIQUE,
+			chunk_id INTEGER NOT NULL,
+			embedding_config_id INTEGER NOT NULL DEFAULT 0,
+			source_fingerprint TEXT NOT NULL DEFAULT '',
 			embedding BLOB NOT NULL,
-			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			UNIQUE(embedding_config_id, chunk_id)
 		)
 	`); err != nil {
 		return fmt.Errorf("failed to create vectors table: %w", err)
@@ -51,7 +60,13 @@ func ensureVectorTableSchema(db *sql.DB) error {
 		return err
 	}
 	if ok {
-		return nil
+		var scoped bool
+		if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('vectors') WHERE name='embedding_config_id')").Scan(&scoped); err != nil {
+			return err
+		}
+		if scoped {
+			return nil
+		}
 	}
 	return rebuildVectorTableWithNonNullCreatedAt(db)
 }
@@ -102,9 +117,12 @@ func rebuildVectorTableWithNonNullCreatedAt(db *sql.DB) error {
 		`ALTER TABLE vectors RENAME TO vectors_legacy_nullable_created_at`,
 		`CREATE TABLE vectors (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			chunk_id INTEGER NOT NULL UNIQUE,
+			chunk_id INTEGER NOT NULL,
+			embedding_config_id INTEGER NOT NULL DEFAULT 0,
+			source_fingerprint TEXT NOT NULL DEFAULT '',
 			embedding BLOB NOT NULL,
-			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			UNIQUE(embedding_config_id, chunk_id)
 		)`,
 		`INSERT INTO vectors (id, chunk_id, embedding, created_at)
 			SELECT id, chunk_id, embedding, COALESCE(created_at, CURRENT_TIMESTAMP)
@@ -127,8 +145,8 @@ func rebuildVectorTableWithNonNullCreatedAt(db *sql.DB) error {
 func (vs *vectorStore) Insert(chunkID int64, embedding []float32) error {
 	blob := vectorutils.Float32SliceToBlob(embedding)
 	_, err := vs.db.Exec(
-		"INSERT OR REPLACE INTO vectors (chunk_id, embedding) VALUES (?, ?)",
-		chunkID, blob,
+		"INSERT OR REPLACE INTO vectors (embedding_config_id, chunk_id, source_fingerprint, embedding) VALUES (?, ?, ?, ?)",
+		vs.configID, chunkID, "", blob,
 	)
 	return err
 }
@@ -141,7 +159,7 @@ func (vs *vectorStore) InsertBatch(entries []vectorEntry) error {
 	}
 	defer tx.Rollback()
 
-	stmt, err := tx.Prepare("INSERT OR REPLACE INTO vectors (chunk_id, embedding) VALUES (?, ?)")
+	stmt, err := tx.Prepare("INSERT OR REPLACE INTO vectors (embedding_config_id, chunk_id, source_fingerprint, embedding) VALUES (?, ?, ?, ?)")
 	if err != nil {
 		return err
 	}
@@ -152,7 +170,7 @@ func (vs *vectorStore) InsertBatch(entries []vectorEntry) error {
 			return fmt.Errorf("invalid embedding for chunk_id %d at index %d: empty or contains NaN/Inf", e.ChunkID, i)
 		}
 		blob := vectorutils.Float32SliceToBlob(e.Embedding)
-		if _, err := stmt.Exec(e.ChunkID, blob); err != nil {
+		if _, err := stmt.Exec(vs.configID, e.ChunkID, e.Fingerprint, blob); err != nil {
 			return err
 		}
 	}
@@ -176,7 +194,7 @@ func isValidvectorEntry(e vectorEntry) bool {
 // Get retrieves the embedding for a chunk.
 func (vs *vectorStore) Get(chunkID int64) ([]float32, error) {
 	var blob []byte
-	err := vs.db.QueryRow("SELECT embedding FROM vectors WHERE chunk_id = ?", chunkID).Scan(&blob)
+	err := vs.db.QueryRow("SELECT embedding FROM vectors WHERE chunk_id = ? AND embedding_config_id = ?", chunkID, vs.configID).Scan(&blob)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -188,7 +206,7 @@ func (vs *vectorStore) Get(chunkID int64) ([]float32, error) {
 
 // GetAll retrieves all vectors from the store.
 func (vs *vectorStore) GetAll() ([]vectorEntry, error) {
-	rows, err := vs.db.Query("SELECT chunk_id, embedding FROM vectors")
+	rows, err := vs.db.Query("SELECT chunk_id, embedding FROM vectors WHERE embedding_config_id=?", vs.configID)
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +230,7 @@ func (vs *vectorStore) GetAll() ([]vectorEntry, error) {
 // Count returns the total number of vectors.
 func (vs *vectorStore) Count() (int, error) {
 	var count int
-	err := vs.db.QueryRow("SELECT COUNT(*) FROM vectors").Scan(&count)
+	err := vs.db.QueryRow("SELECT COUNT(*) FROM vectors WHERE embedding_config_id=?", vs.configID).Scan(&count)
 	return count, err
 }
 
@@ -227,14 +245,14 @@ func (vs *vectorStore) Delete(chunkIDs []int64) error {
 	}
 	defer tx.Rollback()
 
-	stmt, err := tx.Prepare("DELETE FROM vectors WHERE chunk_id = ?")
+	stmt, err := tx.Prepare("DELETE FROM vectors WHERE chunk_id = ? AND embedding_config_id = ?")
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 
 	for _, id := range chunkIDs {
-		if _, err := stmt.Exec(id); err != nil {
+		if _, err := stmt.Exec(id, vs.configID); err != nil {
 			return err
 		}
 	}
@@ -248,6 +266,7 @@ func (vs *vectorStore) Close() {
 
 // vectorEntry represents a chunk vector record.
 type vectorEntry struct {
-	ChunkID   int64
-	Embedding []float32
+	Fingerprint string
+	ChunkID     int64
+	Embedding   []float32
 }

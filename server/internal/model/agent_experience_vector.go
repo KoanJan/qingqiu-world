@@ -2,12 +2,13 @@ package model
 
 import "time"
 
-// AgentExperienceVector stores the embedding of a private experience's description.
-// experience_id is used as the primary key (1:1 relationship, same pattern as event_vectors).
+// AgentExperienceVector stores the vector for one configuration and business source.
 type AgentExperienceVector struct {
-	ExperienceID int64     `gorm:"primaryKey;column:experience_id" json:"experience_id"`
-	Embedding    []byte    `gorm:"not null;type:blob" json:"embedding"` // float32 little-endian
-	CreatedAt    time.Time `gorm:"not null;autoCreateTime" json:"created_at"`
+	EmbeddingConfigID int64     `gorm:"primaryKey;autoIncrement:false;not null;default:0" json:"-"`
+	SourceFingerprint string    `gorm:"type:text;not null;default:''" json:"-"`
+	ExperienceID      int64     `gorm:"primaryKey;autoIncrement:false;not null;column:experience_id" json:"experience_id"`
+	Embedding         []byte    `gorm:"not null;type:blob" json:"embedding"` // float32 little-endian
+	CreatedAt         time.Time `gorm:"not null;autoCreateTime" json:"created_at"`
 }
 
 // TableName returns the database table name for AgentExperienceVector.

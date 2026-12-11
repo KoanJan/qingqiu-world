@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"qingqiu-world-server/internal/service/embedding"
 	"strings"
 
 	"qingqiu-world-server/internal/config"
@@ -16,6 +17,7 @@ import (
 	"qingqiu-world-server/internal/model"
 	"qingqiu-world-server/internal/schema"
 	"qingqiu-world-server/internal/service/kb"
+	"qingqiu-world-server/internal/service/kb/paths"
 
 	"qingqiu-world-server/internal/api/response"
 
@@ -200,7 +202,7 @@ func (h *Handler) UploadDocument(c *gin.Context) {
 		SourceKind:      model.DocumentSourceKindLocalUpload,
 		SourceURI:       "upload://local",
 		Source:          "local_upload",
-		FilePath:        filePath,
+		FilePath:        paths.Upload(kbID, filepath.Base(filePath)),
 		FileSize:        header.Size,
 		FileType:        ext,
 		Status:          model.DocumentStatusPending,
@@ -242,6 +244,11 @@ func (h *Handler) GetDocument(c *gin.Context) {
 
 // DeleteDocument handles deleting a document and its chunks.
 func (h *Handler) DeleteDocument(c *gin.Context) {
+	ctx, release, err := embedding.Begin(c.Request.Context())
+	if err != nil {
+		return
+	}
+	defer release()
 	kbID := getPathID(c)
 	docID := getPathIDByParam(c, "doc_id")
 	doc, err := dops.Get[model.Document](docID)
@@ -251,35 +258,38 @@ func (h *Handler) DeleteDocument(c *gin.Context) {
 	}
 
 	if doc.FilePath != "" {
-		if err := os.Remove(doc.FilePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		path, err := kb.ResolveDocumentSource(*doc)
+		if err == nil {
+			err = os.Remove(path)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			applogger.Error("failed to remove document source file", "doc_id", docID, "path", doc.FilePath, "error", err)
 			response.InternalError(c, "Failed to delete document source file")
 			return
 		}
 	}
 
-	var chunkCount int64
-	if err := database.DB.Model(&model.DocumentChunk{}).Where("document_id = ? AND deleted = 0", docID).Count(&chunkCount).Error; err != nil {
-		applogger.Error("failed to count chunks for document soft-delete", "doc_id", docID, "error", err)
+	if err := database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		deleted := tx.Model(&model.DocumentChunk{}).Where("document_id=? AND deleted=0", docID).Update("deleted", 1)
+		if deleted.Error != nil {
+			return deleted.Error
+		}
+		if deleted.RowsAffected > 0 {
+			if err := tx.Model(&model.KnowledgeBase{}).Where("id=?", kbID).Update("deleted_count", gorm.Expr("deleted_count + ?", deleted.RowsAffected)).Error; err != nil {
+				return err
+			}
+		}
+		if err := kb.RecordDocumentVectorChanges(tx, docID, 0); err != nil {
+			return err
+		}
+		return tx.Delete(&model.Document{}, docID).Error
+	}); err != nil {
+		applogger.Error("Failed to delete document", "doc_id", docID, "error", err)
 		response.InternalError(c, "Failed to delete document")
 		return
-	}
-	if chunkCount > 0 {
-		if err := dops.MarkDocumentChunksDeleted(docID); err != nil {
-			applogger.Error("failed to soft-delete document chunks", "doc_id", docID, "error", err)
-		}
-		if err := dops.AddDeletedDocumentChunksCountOfKB(doc.KnowledgeBaseID, chunkCount); err != nil {
-			applogger.Error("failed to update KB deleted_count after document delete", "kb_id", doc.KnowledgeBaseID, "error", err)
-		}
 	}
 	if err := kb.MarkRelationsStaleForDocument(docID, "document deleted"); err != nil {
-		applogger.Error("failed to mark document relations stale before document delete", "doc_id", docID, "error", err)
-	}
-
-	if err := dops.Delete[model.Document](doc.ID); err != nil {
-		applogger.Error("failed to delete document", "doc_id", docID, "error", err)
-		response.InternalError(c, "Failed to delete document")
-		return
+		applogger.Error("Failed to mark document relations stale", "doc_id", docID, "error", err)
 	}
 
 	response.Success(c, nil)

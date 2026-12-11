@@ -36,14 +36,15 @@ type dailyIndexResult struct {
 // Its queue and task maps belong to runDailyMemoryIndex; workers send results
 // through done and never mutate scheduler state directly.
 type dailyIndexScheduler struct {
-	state  dailyIndexState
-	ready  *list.List                   // Idle agents in opportunity order.
-	queued map[int64]*list.Element      // Prevents duplicate ready nodes.
-	busy   map[int64]context.CancelFunc // Agents with one shard in progress.
-	tasks  map[int64][]dailyIndexTask   // Missing shards found at discovery.
-	done   chan dailyIndexResult
-	gate   *dailyRequestGate
-	now    func() time.Time
+	state   dailyIndexState
+	ready   *list.List                   // Idle agents in opportunity order.
+	queued  map[int64]*list.Element      // Prevents duplicate ready nodes.
+	busy    map[int64]context.CancelFunc // Agents with one shard in progress.
+	tasks   map[int64][]dailyIndexTask   // Missing shards found at discovery.
+	done    chan dailyIndexResult
+	gate    *dailyRequestGate
+	now     func() time.Time
+	workers sync.WaitGroup
 }
 
 // newDailyIndexScheduler keeps the historical configuration name, but its
@@ -81,11 +82,14 @@ func dailyRequestInterval(ms int) time.Duration {
 // shard; completed workers may rejoin the tail while other shards keep running.
 func runDailyMemoryIndex(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	scheduler := newDailyIndexScheduler()
+	defer func() {
+		cancel()
+		scheduler.cancelWorkers()
+		scheduler.workers.Wait()
+	}()
 	ticker := time.NewTicker(dailyMemoryRefreshInterval)
 	defer ticker.Stop()
-	defer scheduler.cancelWorkers()
 	permit := make(chan error)
 	waitingForPermit := false
 	if err := scheduler.discover(ctx); err != nil && ctx.Err() == nil {
@@ -96,13 +100,13 @@ func runDailyMemoryIndex(ctx context.Context) {
 			waitingForPermit = true
 			// The gate can sleep for several seconds. Wait outside this loop so
 			// discovery and worker completions remain responsive meanwhile.
-			go func() {
+			scheduler.workers.Go(func() {
 				err := scheduler.gate.wait(ctx)
 				select {
 				case permit <- err:
 				case <-ctx.Done():
 				}
-			}()
+			})
 		}
 		select {
 		case <-ctx.Done():
@@ -250,13 +254,13 @@ func (s *dailyIndexScheduler) dispatch(ctx context.Context) {
 		workerCtx, cancel := context.WithCancel(ctx)
 		task := s.tasks[personID][0]
 		s.busy[personID] = cancel
-		go func() {
+		s.workers.Go(func() {
 			err := processDailyIndexTask(workerCtx, personID, task)
 			select {
 			case s.done <- dailyIndexResult{personID: personID, task: task, err: err}:
 			case <-ctx.Done():
 			}
-		}()
+		})
 		return
 	}
 }

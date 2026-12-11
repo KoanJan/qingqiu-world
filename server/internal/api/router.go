@@ -75,11 +75,18 @@ func SetupRouter(hub realtime.Hub) *gin.Engine {
 			agentVoices.PUT("/agent/:id", h.UpsertAgentVoice)
 		}
 
-		embeddingConfig := api.Group("/embedding-config")
+		embeddingConfigs := api.Group("/embedding-configs")
 		{
-			embeddingConfig.GET("", h.GetEmbeddingConfig)
-			embeddingConfig.PUT("", h.UpdateEmbeddingConfig)
+			embeddingConfigs.GET("", h.ListEmbeddingConfigs)
+			embeddingConfigs.GET("/status", h.GetEmbeddingStatus)
+			embeddingConfigs.POST("", h.CreateEmbeddingConfig)
+			embeddingConfigs.PUT("/:id", h.UpdateEmbeddingConfig)
+			embeddingConfigs.PATCH("/:id", h.UpdateEmbeddingBatchSize)
+			embeddingConfigs.POST("/:id/probe", h.ProbeEmbeddingConfig)
+			embeddingConfigs.POST("/:id/activate", h.ActivateEmbeddingConfig)
+			embeddingConfigs.DELETE("/:id", h.DeleteEmbeddingConfig)
 		}
+		api.POST("/embedding-switch/:id/:action", h.ControlEmbeddingSwitch)
 
 		userProfile := api.Group("/user-profile")
 		{

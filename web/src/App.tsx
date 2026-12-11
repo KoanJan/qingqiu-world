@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import type { CSSProperties } from 'react';
-import { Tooltip, Spin, message } from 'antd';
+import { Alert, Button, Tooltip, Spin, message } from 'antd';
 import { DownOutlined } from '@ant-design/icons';
 import { MessageCircle, Settings, Timeline, User } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -25,11 +25,12 @@ import PublicExperienceList from './components/PublicExperienceList';
 import PublicExperienceDetail from './components/PublicExperienceDetail';
 import JinshuPanel from './components/JinshuPanel';
 import ConfigIcon from './components/ConfigIcon';
-import { versionApi, userProfileApi, embeddingConfigApi, systemLLMConfigApi, initApiClient, sessionApi } from './services/api';
+import { versionApi, userProfileApi, systemLLMConfigApi, initApiClient, sessionApi } from './services/api';
 import { logger } from './logger';
 import type { IconType } from './components/ConfigIcon';
 import type { Agent, Session, LLMConfig, KnowledgeBase, PublicExperience } from './types';
 import { useUserSSE } from './hooks/useUserSSE';
+import { useEmbeddingSwitchStatus } from './hooks/useEmbeddingSwitchStatus';
 import { CLIENT_NOTIFICATION_TYPES, subscribeClientNotifications, type ClientNotification } from './services/clientNotifications';
 import { TEMP_SESSION_ID } from './types';
 import './App.css';
@@ -107,9 +108,11 @@ function App() {
   const [version, setVersion] = useState<string>('');
   const [isMacElectron, setIsMacElectron] = useState(false);
   const [isWinLinuxElectron, setIsWinLinuxElectron] = useState(false);
-  const [userProfileReady, setUserProfileReady] = useState(false);
-  const [userProfileChecking, setUserProfileChecking] = useState(true);
-  const [embeddingReady, setEmbeddingReady] = useState(false);
+  const [userProfileState, setUserProfileState] = useState<'checking' | 'ready' | 'missing' | 'failed'>('checking');
+  const userProfileReady = userProfileState === 'ready';
+  const embeddingPanelVisible = activeView === 'settings' && settingsSubview === 'embedding';
+  const embedding = useEmbeddingSwitchStatus(userProfileReady, embeddingPanelVisible, refreshKey);
+  const embeddingReady = (embedding.status?.active_config_id ?? 0) > 0;
   const [systemLLMReady, setSystemLLMReady] = useState(false);
   const [notification, setNotification] = useState<{ sessionId: number; sequence: number } | null>(null);
 
@@ -170,6 +173,7 @@ function App() {
     if (!window.electronAPI?.onBackendStatus) return;
     const unsubscribe = window.electronAPI.onBackendStatus((status) => {
       if (status === 'ready') {
+        void initApiClient(true);
         setRefreshKey(prev => prev + 1);
         versionApi.get()
           .then(res => setVersion(res.data.version))
@@ -179,35 +183,22 @@ function App() {
     return unsubscribe;
   }, []);
 
-  // On mount, check if user profile exists.
   useEffect(() => {
-    setUserProfileChecking(true);
+    let cancelled = false;
     userProfileApi.get()
       .then((res) => {
-        if (res.data.id) {
-          setUserProfileReady(true);
-        } else {
-          setUserProfileReady(false);
-        }
-        setUserProfileChecking(false);
+        if (cancelled) return;
+        const profile = res.data;
+        const missing = profile && typeof profile === 'object' && !Array.isArray(profile) &&
+          Object.keys(profile).length === 0;
+        const ready = typeof profile?.id === 'number' && profile.id > 0;
+        setUserProfileState(ready ? 'ready' : missing ? 'missing' : 'failed');
       })
       .catch(() => {
-        setUserProfileReady(false);
-        setUserProfileChecking(false);
+        if (!cancelled) setUserProfileState('failed');
       });
-  }, []);
-
-  // After user profile is confirmed, check if embedding is configured.
-  useEffect(() => {
-    if (!userProfileReady) return;
-    embeddingConfigApi.get()
-      .then((res) => {
-        setEmbeddingReady(!!res.data.id);
-      })
-      .catch(() => {
-        setEmbeddingReady(false);
-      });
-  }, [userProfileReady]);
+    return () => { cancelled = true; };
+  }, [refreshKey]);
 
   // Re-check the system LLM singleton config; `systemLLMReady` gates features
   // that require a system LLM (e.g. experience ingestion).
@@ -446,9 +437,8 @@ function App() {
   );
 
   const renderEmbeddingPanel = () => (
-    <PanelDetail title={t('settings.embeddingConfig')}>
-      <EmbeddingConfigForm onCreated={() => setEmbeddingReady(true)} />
-    </PanelDetail>
+    <EmbeddingConfigForm active={embeddingPanelVisible} status={embedding.status}
+      statusError={embedding.error} refreshStatus={embedding.refresh} />
   );
 
   const renderTTSPanel = () => (
@@ -518,27 +508,27 @@ function App() {
     );
   }
 
-  // If user profile is still being checked, show full-screen loading.
-  if (userProfileChecking) {
-    return (
-      <div style={{
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
-        height: '100vh', width: '100vw', background: 'var(--color-bg)',
-      }}>
-        <Spin size="large" />
-      </div>
-    );
-  }
-
-  // If user has not set up their profile, show full-screen onboarding page.
-  if (!userProfileReady) {
+  if (userProfileState !== 'ready') {
     return (
       <div style={{
         display: 'flex', alignItems: 'center', justifyContent: 'center',
         height: '100vh', width: '100vw', background: 'var(--color-bg)',
       }}>
         <div style={{ textAlign: 'center', maxWidth: 400, padding: '40px 32px' }}>
-          <UserProfileForm onCreated={() => setUserProfileReady(true)} welcome />
+          {userProfileState === 'checking' && <Spin size="large" />}
+          {userProfileState === 'missing' && <UserProfileForm onCreated={() => setUserProfileState('ready')} welcome />}
+          {userProfileState === 'failed' && (
+            <Alert
+              type="error"
+              title={t('userProfile.startupLoadFailed')}
+              description={t('userProfile.startupCheckBackend')}
+              action={<Button onClick={() => {
+                void initApiClient(true);
+                setUserProfileState('checking');
+                setRefreshKey(prev => prev + 1);
+              }}>{t('userProfile.retryLoad')}</Button>}
+            />
+          )}
         </div>
       </div>
     );

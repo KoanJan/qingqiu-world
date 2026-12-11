@@ -9,6 +9,8 @@ This standard defines **where files live** for cross-component cases under `test
 - A case owns the files needed to run and understand it. Keep its input files, product workflow, assertions, and case-specific validators in that case, even if another case uses similar input. A product workflow identical across several cases in one track may live once at that track level, with each case's `scripts/run.ts` a thin entry point that passes its case directory. Shared [`tools.ts`](../../../tests/cases/tools.ts) owns report layout, local environment setup, process lifecycle, and HTTP transport; it does not contain fixtures or case verdict rules.
 - Keep ordinary package, component, and CI-script tests beside the code they verify. Use `tests/cases/` when the case needs its own cross-component setup, runner, evidence, and operator guide.
 
+Each case README declares the environment variables required by its workflow. Cases that use the same workflow can link to its shared requirements. Check the declared values before starting the product or calling external services. Record absent or blank required variables as a diagnostic `ERROR` and name the variables without printing values.
+
 ## File Roles
 
 | Location | When present | Contents |
@@ -41,7 +43,7 @@ An executor or validator derives the case name from its directory. `result.json`
 
 A D case has `README.md` and `scripts/run.ts`. The runner coordinates its preparation, execution, cleanup, and report; `prepare_data.ts` and `execute_test.ts` own the corresponding case actions and checks. The [hypothetical D case](deterministic.md#one-hypothetical-d-case) shows the minimum layout and evidence. Add `assets/` if it needs committed input files. Add a versioned definition only if data or criteria must be maintained separately from the runner; put case-specific validation in `scripts/` when a separate definition needs it. Add `schemas/` only if another consumer needs a declarative schema. Do not create a manifest merely to follow a directory template. Add `SKILL.md` only if an Agent has a real execution or judgment role.
 
-The track-level [`D/runall.ts`](../../../tests/cases/D/runall.ts) discovers every direct case directory and invokes its `scripts/run.ts` through the tests package. A new D case must provide that runner to participate. The aggregate command fails if any case fails, cannot start, or has no runner; it does not replace an individual case's README or evidence.
+The track-level [`D/runall.ts`](../../../tests/cases/D/runall.ts) discovers every direct case directory and runs its `scripts/run.ts` through the tests package. Each case runs its own setup and preflight. The aggregate returns nonzero if a runner is missing, cannot start, or returns nonzero. Each case supplies its own README and evidence.
 
 ## Semantic Cross-Component Case
 

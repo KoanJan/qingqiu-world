@@ -31,3 +31,40 @@ type releasedAgentEventBuffer struct {
 }
 
 func (releasedAgentEventBuffer) TableName() string { return "agent_event_buffers" }
+
+type releasedEmbeddingConfig struct {
+	ID          int64     `gorm:"primaryKey;autoIncrement;type:INTEGER PRIMARY KEY AUTOINCREMENT" json:"id"`
+	Name        string    `gorm:"type:varchar(100);not null" json:"name"`
+	ModelID     string    `gorm:"type:varchar(100);not null;column:model_id" json:"model_id"`
+	BaseURL     string    `gorm:"type:varchar(255);not null;column:base_url" json:"base_url"`
+	APIKey      string    `gorm:"type:varchar(255);not null;column:api_key" json:"api_key"`
+	Description string    `gorm:"type:text;not null;default:''" json:"description"`
+	CreatedAt   time.Time `gorm:"not null;autoCreateTime" json:"created_at"`
+	UpdatedAt   time.Time `gorm:"not null;autoUpdateTime" json:"updated_at"`
+}
+
+func (releasedEmbeddingConfig) TableName() string { return "embedding_configs" }
+
+type releasedEventVector struct {
+	EventID   int64     `gorm:"primaryKey;column:event_id" json:"event_id"`
+	Embedding []byte    `gorm:"not null;type:blob" json:"embedding"`
+	CreatedAt time.Time `gorm:"not null;autoCreateTime" json:"created_at"`
+}
+
+func (releasedEventVector) TableName() string { return "event_vectors" }
+
+type releasedAgentExperienceVector struct {
+	ExperienceID int64     `gorm:"primaryKey;column:experience_id" json:"experience_id"`
+	Embedding    []byte    `gorm:"not null;type:blob" json:"embedding"` // float32 little-endian
+	CreatedAt    time.Time `gorm:"not null;autoCreateTime" json:"created_at"`
+}
+
+func (releasedAgentExperienceVector) TableName() string { return "agent_experience_vectors" }
+
+type releasedPublicExperienceVector struct {
+	ExperienceID int64     `gorm:"primaryKey;column:experience_id" json:"experience_id"`
+	Embedding    []byte    `gorm:"not null;type:blob" json:"embedding"` // float32 little-endian
+	CreatedAt    time.Time `gorm:"not null;autoCreateTime" json:"created_at"`
+}
+
+func (releasedPublicExperienceVector) TableName() string { return "public_experience_vectors" }

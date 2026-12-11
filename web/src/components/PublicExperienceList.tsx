@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Button, Modal, Form, Upload, message, Spin, Tag } from 'antd';
+import { Button, Modal, Form, Upload, message, Tag } from 'antd';
 import { UploadOutlined, ReloadOutlined } from '@ant-design/icons';
 import type { UploadFile } from 'antd';
 import { useTranslation } from 'react-i18next';
-import CardActions from './CardActions';
+import CardActions, { CardActionButton } from './CardActions';
+import CardListContent, { type ListLoadState } from './CardListContent';
+import ListCard from './ListCard';
 import { confirmDelete } from '../utils/confirm';
 import { experienceSourceLabel, experienceStatusInfo, experienceDisplayTitle } from '../utils/experience';
+import { logger } from '../logger';
 import type { PublicExperience } from '../types';
 import {
   PUBLIC_EXPERIENCE_STATUS_GENERATING,
@@ -26,7 +29,7 @@ const FALLBACK_INTERVAL_MS = 5 * 60 * 1000;
 const PublicExperienceList: React.FC<PublicExperienceListProps> = ({ active, showIngest, onIngestClose, onSelectExp }) => {
   const { t } = useTranslation();
   const [experiences, setExperiences] = useState<PublicExperience[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loadState, setLoadState] = useState<ListLoadState>('loading');
   const [ingestVisible, setIngestVisible] = useState(false);
   const [ingesting, setIngesting] = useState(false);
   const [redistillingId, setRedistillingId] = useState<number | null>(null);
@@ -38,20 +41,21 @@ const PublicExperienceList: React.FC<PublicExperienceListProps> = ({ active, sho
   const requestRef = useRef(0);
   const loadedRef = useRef(false);
 
-  // Load the experience list. When silent=true, no loading spinner / error toast
-  // is shown — used by the polling loop to avoid disruptive UX.
+  // Background refreshes keep the current view while the request is pending.
   const loadExperiences = useCallback(async (silent = false) => {
     const requestID = ++requestRef.current;
-    if (!silent) setLoading(true);
+    if (!silent) setLoadState('loading');
     try {
       const res = await publicExperienceApi.list();
-      if (requestID === requestRef.current) setExperiences(res.data);
-    } catch {
-      if (!silent) message.error(t('publicExperience.loadError'));
-    } finally {
-      if (!silent) setLoading(false);
+      if (requestID !== requestRef.current) return;
+      setExperiences(res.data);
+      setLoadState('loaded');
+    } catch (error) {
+      if (requestID !== requestRef.current) return;
+      logger.error('Failed to load public experiences', error);
+      setLoadState('failed');
     }
-  }, [t]);
+  }, []);
 
   useEffect(() => {
     return subscribeClientNotifications((notification) => {
@@ -192,56 +196,42 @@ const PublicExperienceList: React.FC<PublicExperienceListProps> = ({ active, sho
   return (
     <>
       <div>
-        {loading ? (
-          <div style={{ display: 'flex', justifyContent: 'center', padding: '40px' }}>
-            <Spin />
-          </div>
-        ) : experiences.length === 0 ? (
-          <div className="empty-state-text">{t('publicExperience.noData')}</div>
-        ) : (
-          <div className="list-grid-2">
+        <CardListContent loadState={loadState} empty={experiences.length === 0} emptyMessage={t('publicExperience.noData')}>
+          <div className="card-list-grid">
             {experiences.map(exp => {
               const isGenerating = exp.status === PUBLIC_EXPERIENCE_STATUS_GENERATING;
               const isError = exp.status === PUBLIC_EXPERIENCE_STATUS_ERROR;
               return (
-                <div
+                <ListCard
                   key={exp.id}
-                  className="item-card"
-                  style={{ cursor: isGenerating ? 'default' : 'pointer', opacity: isGenerating ? 0.6 : 1 }}
-                  onClick={() => !isGenerating && onSelectExp?.(exp)}
-                >
-                  <div className="item-card-header">
-                    <div className="item-card-info" style={{ flex: 1 }}>
-                      <div className="item-card-name">
-                        {displayTitle(exp)}
-                      </div>
-                      <div className="item-card-desc">
-                        {exp.description}
-                      </div>
-                      <div className="item-card-desc" style={{ fontSize: '11px', opacity: 0.6, display: 'flex', alignItems: 'center', gap: 6 }}>
-                        {renderStatusTag(exp.status)}
-                        <span>{sourceLabel(exp.source_type)} · {new Date(exp.created_at).toLocaleDateString()}</span>
-                      </div>
-                    </div>
-                  </div>
-                  <CardActions
-                    onDelete={(e) => { e.stopPropagation(); handleDelete(exp.id); }}
-                  >
-                    {isError && (
-                      <button
-                        className="item-card-action-btn"
-                        onClick={(e) => handleRedistill(e, exp.id)}
-                        disabled={redistillingId === exp.id}
-                      >
-                        <ReloadOutlined spin={redistillingId === exp.id} />
-                      </button>
-                    )}
-                  </CardActions>
-                </div>
+                  title={displayTitle(exp)}
+                  description={exp.description}
+                  dimmed={isGenerating}
+                  onClick={!isGenerating && onSelectExp ? () => onSelectExp(exp) : undefined}
+                  meta={<>
+                    {renderStatusTag(exp.status)}
+                    <span className="list-card-meta-note">
+                      {sourceLabel(exp.source_type)} · {new Date(exp.created_at).toLocaleDateString()}
+                    </span>
+                  </>}
+                  actions={(
+                    <CardActions onDelete={(e) => { e.stopPropagation(); handleDelete(exp.id); }}>
+                      {isError && (
+                        <CardActionButton
+                          label={t('publicExperience.redistill')}
+                          onClick={(e) => handleRedistill(e, exp.id)}
+                          disabled={redistillingId === exp.id}
+                        >
+                          <ReloadOutlined spin={redistillingId === exp.id} aria-hidden />
+                        </CardActionButton>
+                      )}
+                    </CardActions>
+                  )}
+                />
               );
             })}
           </div>
-        )}
+        </CardListContent>
       </div>
 
       <Modal

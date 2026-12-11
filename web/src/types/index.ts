@@ -115,6 +115,29 @@ export interface EmbeddingConfig {
   description: string;
   created_at: string;
   updated_at: string | null;
+  requested_dimensions: number;
+  batch_size: number;
+  embedding_dimension: number;
+  probe_status: 1 | 2 | 3;
+  frozen: boolean;
+  probe_error?: {
+    provider_status?: number;
+    provider_body?: string;
+    message?: string;
+  };
+}
+
+export interface EmbeddingSwitchStatus {
+  active_config_id: number;
+  legacy_serving?: boolean;
+  target_config_id?: number;
+  task_id?: number;
+  phase?: 1 | 2 | 3 | 4 | 5 | 6;
+  enumerating: boolean;
+  completed: number;
+  total: number;
+  error_status?: number;
+  error_message?: string;
 }
 
 export interface Agent {
@@ -166,6 +189,8 @@ export const KB_INDEX_TYPE_FLAT = 0;
 export const KB_INDEX_TYPE_SWITCHING = 1;
 /** HNSW (Hierarchical Navigable Small World) index type. */
 export const KB_INDEX_TYPE_HNSW = 2;
+/** Legacy KB whose vector store must be rebuilt. */
+export const KB_EMBEDDING_REBUILD_REQUIRED = 3;
 
 export interface KnowledgeBase {
   id: number;
@@ -175,6 +200,7 @@ export interface KnowledgeBase {
   keyword_ratio: number;
   index_type: number; // 0=flat, 1=switching, 2=hnsw
   index_file_path: string;
+  embedding_rebuild_status: number;
   document_count: number;
   vector_count: number;
   deleted_count: number;

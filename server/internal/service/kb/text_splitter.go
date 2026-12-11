@@ -24,14 +24,7 @@ type textSplitter struct {
 // newTextSplitter creates a textSplitter with the given chunk size, overlap, and minchunkSize.
 // chunks smaller than minchunkSize tokens are merged into the previous chunk.
 func newTextSplitter(chunkSize, chunkOverlap, minchunkSize int) *textSplitter {
-	tp, err := tiktoken.EncodingForModel("text-embedding-3-small")
-	if err != nil {
-		applogger.Error("failed to get tiktoken encoding for model, falling back to cl100k_base", "error", err)
-		tp, err = tiktoken.GetEncoding("cl100k_base")
-		if err != nil {
-			applogger.Error("failed to initialize fallback tiktoken encoding", "error", err)
-		}
-	}
+	tp, err := loadTokenizer()
 	return &textSplitter{
 		chunkSize:    chunkSize,
 		chunkOverlap: chunkOverlap,

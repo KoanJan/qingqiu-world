@@ -8,8 +8,11 @@ import (
 	"strings"
 	"unicode"
 
+	"qingqiu-world-server/internal/config"
 	"qingqiu-world-server/internal/constants"
 	applogger "qingqiu-world-server/internal/logger"
+	"qingqiu-world-server/internal/model"
+	"qingqiu-world-server/internal/service/kb/paths"
 
 	"github.com/ledongthuc/pdf"
 )
@@ -90,6 +93,19 @@ func Extract(filePath string) (string, error) {
 // source is a PDF. No external source kinds are accepted.
 func ExtractDocument(filePath string) (extractedDocument, error) {
 	return extractDocumentForRendering(filePath, sourceRenderingVersionCurrent)
+}
+
+// ResolveDocumentSource locates a document's upload under the current DATA_ROOT.
+func ResolveDocumentSource(doc model.Document) (string, error) {
+	return paths.ResolveUpload(config.Get().DataRoot, doc.KnowledgeBaseID, doc.FilePath)
+}
+
+func extractStoredDocument(doc model.Document, renderingVersion int) (extractedDocument, error) {
+	filePath, err := ResolveDocumentSource(doc)
+	if err != nil {
+		return extractedDocument{}, err
+	}
+	return extractDocumentForRendering(filePath, renderingVersion)
 }
 
 // extractDocumentForRendering keeps a document's stored chunk offsets tied to

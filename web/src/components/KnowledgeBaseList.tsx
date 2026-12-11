@@ -1,12 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Modal, Form, Input, message, Tag } from 'antd';
+import { Form, Input, message, Tag } from 'antd';
 import { useTranslation } from 'react-i18next';
 import CardActions from './CardActions';
+import CardListContent, { type ListLoadState } from './CardListContent';
 import type { KnowledgeBase } from '../types';
+import { KB_EMBEDDING_REBUILD_REQUIRED } from '../types';
 import { kbApi } from '../services/api';
 import { logger } from '../logger';
 import { confirmDelete } from '../utils/confirm';
 import ConfigIcon from './ConfigIcon';
+import ConfigFormModal from './ConfigFormModal';
+import ListCard from './ListCard';
 
 interface KnowledgeBaseListProps {
   onSelectKB?: (kb: KnowledgeBase) => void;
@@ -23,7 +27,7 @@ const STATUS_MAP: Record<number, { color: string; labelKey: string }> = {
 const KnowledgeBaseList: React.FC<KnowledgeBaseListProps> = ({ onSelectKB, showCreate, onCreateClose }) => {
   const { t } = useTranslation();
   const [kbs, setKBs] = useState<KnowledgeBase[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loadState, setLoadState] = useState<ListLoadState>('loading');
   const [modalVisible, setModalVisible] = useState(false);
   const [editModalVisible, setEditModalVisible] = useState(false);
   const [editingKB, setEditingKB] = useState<KnowledgeBase | null>(null);
@@ -31,16 +35,15 @@ const KnowledgeBaseList: React.FC<KnowledgeBaseListProps> = ({ onSelectKB, showC
   const [editForm] = Form.useForm();
 
   const loadKBs = useCallback(async () => {
-    setLoading(true);
     try {
       const response = await kbApi.list();
       setKBs(response.data);
-    } catch {
-      message.error(t('messages.loadFailed'));
-    } finally {
-      setLoading(false);
+      setLoadState('loaded');
+    } catch (error) {
+      logger.error('Failed to load knowledge bases', error);
+      setLoadState('failed');
     }
-  }, [t]);
+  }, []);
 
   useEffect(() => {
     loadKBs();
@@ -58,13 +61,17 @@ const KnowledgeBaseList: React.FC<KnowledgeBaseListProps> = ({ onSelectKB, showC
     onCreateClose?.();
   };
 
+  const handleEditClose = () => {
+    setEditModalVisible(false);
+    editForm.resetFields();
+    setEditingKB(null);
+  };
+
   const handleCreate = async (values: Record<string, unknown>) => {
     try {
       const response = await kbApi.create(values as Partial<KnowledgeBase>);
       setKBs([response.data, ...kbs]);
-      setModalVisible(false);
-      form.resetFields();
-      onCreateClose?.();
+      handleModalClose();
       message.success(t('kb.createSuccess'));
     } catch (error) {
       logger.error('Failed to create knowledge base:', error);
@@ -82,9 +89,7 @@ const KnowledgeBaseList: React.FC<KnowledgeBaseListProps> = ({ onSelectKB, showC
         newKBs[index] = response.data;
         setKBs(newKBs);
       }
-      setEditModalVisible(false);
-      editForm.resetFields();
-      setEditingKB(null);
+      handleEditClose();
       message.success(t('kb.updateSuccess'));
     } catch (error) {
       logger.error('Failed to update knowledge base:', error);
@@ -121,103 +126,89 @@ const KnowledgeBaseList: React.FC<KnowledgeBaseListProps> = ({ onSelectKB, showC
     setEditModalVisible(true);
   };
 
-  const renderForm = (isEdit: boolean) => {
-    const currentForm = isEdit ? editForm : form;
-    const currentKB = isEdit ? editingKB : null;
-    return (
-      <Form form={currentForm} layout="vertical" onFinish={isEdit ? handleUpdate : handleCreate} style={{ marginTop: '16px' }}>
-        <Form.Item
-          label={t('kb.name')}
-          name="name"
-          rules={[{ required: true, message: t('kb.namePlaceholder') }]}
-        >
-          <Input placeholder={t('kb.namePlaceholder')} />
-        </Form.Item>
-        <Form.Item label={t('kb.description')} name="description">
-          <Input.TextArea placeholder={t('kb.descriptionPlaceholder')} rows={2} />
-        </Form.Item>
-        {isEdit && currentKB && (
-          <div style={{ marginBottom: 16 }}>
-            <div style={{ fontSize: 13, color: 'var(--color-text-secondary)', marginBottom: 4 }}>
-              {t('kb.indexType')}
-            </div>
-            <Tag color={STATUS_MAP[currentKB.index_type]?.color || 'default'}>
-              {t(STATUS_MAP[currentKB.index_type]?.labelKey || String(currentKB.index_type))}
-            </Tag>
-            <span style={{ marginLeft: 12, fontSize: 13, color: 'var(--color-text-secondary)' }}>
-              {t('kb.docCount', { count: currentKB.document_count })} · {t('kb.vectorCount', { count: currentKB.vector_count })}
-            </span>
+  const renderFormFields = (currentKB?: KnowledgeBase | null) => (
+    <>
+      <Form.Item
+        label={t('kb.name')}
+        name="name"
+        rules={[{ required: true, message: t('kb.namePlaceholder') }]}
+      >
+        <Input placeholder={t('kb.namePlaceholder')} />
+      </Form.Item>
+      <Form.Item label={t('kb.description')} name="description">
+        <Input.TextArea placeholder={t('kb.descriptionPlaceholder')} rows={2} />
+      </Form.Item>
+      {currentKB && (
+        <div style={{ marginBottom: 16 }}>
+          <div style={{ fontSize: 13, color: 'var(--color-text-secondary)', marginBottom: 4 }}>
+            {t('kb.indexType')}
           </div>
-        )}
-      </Form>
-    );
-  };
+          <Tag color={STATUS_MAP[currentKB.index_type]?.color || 'default'}>
+            {t(STATUS_MAP[currentKB.index_type]?.labelKey || String(currentKB.index_type))}
+          </Tag>
+          <span style={{ marginLeft: 12, fontSize: 13, color: 'var(--color-text-secondary)' }}>
+            {t('kb.docCount', { count: currentKB.document_count })} · {t('kb.vectorCount', { count: currentKB.vector_count })}
+          </span>
+        </div>
+      )}
+    </>
+  );
 
   return (
     <>
       <div>
-        {loading ? (
-          <div className="empty-state-text">{t('sidebar.loading')}</div>
-        ) : kbs.length === 0 ? (
-          <div className="empty-state-text">{t('kb.noKB')}</div>
-        ) : (
-          <div className="list-grid-2">
+        <CardListContent loadState={loadState} empty={kbs.length === 0} emptyMessage={t('kb.noKB')}>
+          <div className="card-list-grid">
             {kbs.map(kb => (
-              <div
+              <ListCard
                 key={kb.id}
-                className="item-card"
-                style={{ cursor: onSelectKB ? 'pointer' : 'default' }}
-                onClick={() => onSelectKB?.(kb)}
-              >
-                <div className="item-card-header">
-                  <ConfigIcon type="kb" />
-                  <div className="item-card-info">
-                    <div className="item-card-name">{kb.name}</div>
-                    <div className="item-card-desc">
-                      {kb.description || t('kb.noDescription')}
-                    </div>
-                  </div>
-                  {/* Index-type tag + document count: top-right meta cluster. */}
-                  <div className="item-card-meta">
+                title={kb.name}
+                description={kb.description || t('kb.noDescription')}
+                icon={<ConfigIcon type="kb" />}
+                onClick={onSelectKB && (() => onSelectKB(kb))}
+                meta={<>
+                  {kb.embedding_rebuild_status === KB_EMBEDDING_REBUILD_REQUIRED ? (
+                    <Tag color="warning" style={{ fontSize: 11 }}>{t('kb.vectorRebuildRequired')}</Tag>
+                  ) : (
                     <Tag color={STATUS_MAP[kb.index_type]?.color || 'default'} style={{ fontSize: 11 }}>
                       {t(STATUS_MAP[kb.index_type]?.labelKey || String(kb.index_type))}
                     </Tag>
-                    <span className="item-card-meta-note">
-                      {t('kb.docCount', { count: kb.document_count })}
-                    </span>
-                  </div>
-                </div>
-                <CardActions
-                  onEdit={(e) => { e.stopPropagation(); handleEdit(kb); }}
-                  onDelete={(e) => handleDelete(kb.id, e)}
-                />
-              </div>
+                  )}
+                  <span className="list-card-meta-note">{t('kb.docCount', { count: kb.document_count })}</span>
+                </>}
+                actions={(
+                  <CardActions
+                    onEdit={(e) => { e.stopPropagation(); handleEdit(kb); }}
+                    onDelete={(e) => handleDelete(kb.id, e)}
+                  />
+                )}
+              />
             ))}
           </div>
-        )}
+        </CardListContent>
       </div>
 
-      <Modal
+      <ConfigFormModal
         title={t('kb.create')}
         open={modalVisible}
-        onOk={() => form.submit()}
-        onCancel={handleModalClose}
+        form={form}
+        onFinish={handleCreate}
+        onClose={handleModalClose}
         okText={t('common.create')}
-        cancelText={t('common.cancel')}
       >
-        {renderForm(false)}
-      </Modal>
+        {renderFormFields()}
+      </ConfigFormModal>
 
-      <Modal
+      <ConfigFormModal
         title={t('kb.edit')}
         open={editModalVisible}
-        onOk={() => editForm.submit()}
-        onCancel={() => { setEditModalVisible(false); editForm.resetFields(); setEditingKB(null); }}
+        form={editForm}
+        onFinish={handleUpdate}
+        onClose={handleEditClose}
         okText={t('common.update')}
-        cancelText={t('common.cancel')}
       >
-        {renderForm(true)}
-      </Modal>
+        {renderFormFields(editingKB)}
+      </ConfigFormModal>
     </>
   );
 };

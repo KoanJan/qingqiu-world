@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"qingqiu-world-server/internal/service/embedding"
 	"time"
 
 	"gorm.io/gorm"
@@ -56,7 +57,12 @@ func (r *agentRuntime) commitMessage(req *commitRequest) {
 		}
 	}()
 
-	tx := database.DB.Begin()
+	ctx, release, err := embedding.Begin(context.Background())
+	if err != nil {
+		return
+	}
+	defer release()
+	tx := database.DB.WithContext(ctx).Begin()
 	defer tx.Rollback()
 	if err := dops.RequireActivePersonTx(tx, r.agentPersonID); err != nil {
 		applogger.Error("commitMessage: sender unavailable", "person_id", r.agentPersonID, "error", err)
@@ -148,6 +154,7 @@ func (r *agentRuntime) commitMessage(req *commitRequest) {
 		return
 	}
 	committed = true
+	release()
 	// A sent message is also a new self-observation. Stop background cognition
 	// so its in-flight model response cannot be accepted as if it saw this fact.
 	r.pauseCurrentCognition()

@@ -3,6 +3,9 @@ package experience
 import (
 	"context"
 	"fmt"
+	"gorm.io/gorm"
+	"qingqiu-world-server/internal/dops"
+	"qingqiu-world-server/internal/service/embedding"
 	"sort"
 	"strings"
 
@@ -98,50 +101,46 @@ func finalizePublicExperience(ctx context.Context, expID int64, fm *SkillFrontma
 		"procedure":   procedure,
 		"status":      model.PublicExperienceStatusActive,
 	}
-	if err := database.DB.Model(&model.PublicExperience{}).
-		Where("id = ?", expID).
-		Updates(updates).Error; err != nil {
-		return fmt.Errorf("update public_experience: %w", err)
+	ctx, release, err := embedding.Begin(ctx)
+	if err != nil {
+		return err
 	}
-
-	// Embed description and upsert vector.
-	emb, err := embeddingSvc.EmbedSingle(ctx, description)
+	defer release()
+	emb, err := embedding.EmbedSingle(ctx, description, embeddingSvc)
 	if err != nil {
 		return fmt.Errorf("embed public experience description: %w", err)
 	}
-	embBlob := vectorutils.Float32SliceToBlob(emb)
-
-	// Try update first; if no row exists (first distillation), create one.
-	result := database.DB.Model(&model.PublicExperienceVector{}).
-		Where("experience_id = ?", expID).
-		Update("embedding", embBlob)
-	if result.Error != nil {
-		return fmt.Errorf("update public_experience_vector: %w", result.Error)
-	}
-	if result.RowsAffected == 0 {
-		vec := &model.PublicExperienceVector{
-			ExperienceID: expID,
-			Embedding:    embBlob,
+	return database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		update := tx.Model(&model.PublicExperience{}).Where("id=? AND status=?", expID, model.PublicExperienceStatusGenerating).Updates(updates)
+		if update.Error != nil {
+			return update.Error
 		}
-		if err := database.DB.Create(vec).Error; err != nil {
-			return fmt.Errorf("insert public_experience_vector: %w", err)
+		if update.RowsAffected != 1 {
+			return fmt.Errorf("public experience is no longer generating")
 		}
-	}
-
-	return nil
+		src := embedding.Source{Kind: model.EmbeddingPublicExperience, ID: expID, Parts: []string{description}}
+		if err := embedding.Save(ctx, tx, src, [][]float32{emb}); err != nil {
+			return err
+		}
+		return embedding.RecordSourceChange(tx, src.Kind, src.ID, 0, false)
+	})
 }
 
 // markPublicExperienceError sets Status=Error on a public experience.
 // Called by processIngestion when distillation fails. Error details are
 // logged but not stored in the DB.
 func markPublicExperienceError(expID int64) error {
-	if err := database.DB.Model(&model.PublicExperience{}).
-		Where("id = ?", expID).
-		Update("status", model.PublicExperienceStatusError).Error; err != nil {
-		applogger.Error("Failed to mark public experience as error",
-			"exp_id", expID,
-			"error", err,
-		)
+	ctx, release, err := embedding.Begin(context.Background())
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err = database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.PublicExperience{}).Where("id=?", expID).Update("status", model.PublicExperienceStatusError).Error; err != nil {
+			return err
+		}
+		return embedding.RecordSourceChange(tx, model.EmbeddingPublicExperience, expID, 0, true)
+	}); err != nil {
 		return err
 	}
 	publishPublicExperience(notification.PublicExperienceError, expID)
@@ -151,19 +150,7 @@ func markPublicExperienceError(expID int64) error {
 // deletePublicExperience removes a public experience and its vector.
 // Called by processIngestion when LLM returns skip=true (nothing worth extracting).
 func deletePublicExperience(expID int64) error {
-	if err := database.DB.Where("experience_id = ?", expID).
-		Delete(&model.PublicExperienceVector{}).Error; err != nil {
-		applogger.Error("Failed to delete public_experience_vector during skip cleanup",
-			"exp_id", expID,
-			"error", err,
-		)
-		return err
-	}
-	if err := database.DB.Delete(&model.PublicExperience{}, expID).Error; err != nil {
-		applogger.Error("Failed to delete public_experience during skip cleanup",
-			"exp_id", expID,
-			"error", err,
-		)
+	if err := dops.DeletePublicExperience(context.Background(), expID); err != nil {
 		return err
 	}
 	publishPublicExperience(notification.PublicExperienceDeleted, expID)
@@ -184,12 +171,17 @@ func publishPublicExperience(change notification.PublicExperienceChange, expID i
 // Returns results sorted by descending cosine similarity, filtered by minScore.
 // Returns nil, nil when the embedding service is not configured.
 func SearchPublicExperiences(ctx context.Context, query string, topN int, minScore float64) ([]PublicSearchResult, error) {
-	if embeddingSvc == nil {
+	if !embeddingAvailable() {
 		return nil, nil
 	}
 	panicIfNotReady()
 
-	queryVec, err := embeddingSvc.EmbedSingle(ctx, query)
+	ctx, release, err := embedding.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	queryVec, err := embedding.EmbedSingle(ctx, query, embeddingSvc)
 	if err != nil {
 		return nil, fmt.Errorf("embed search query: %w", err)
 	}
@@ -205,7 +197,7 @@ func SearchPublicExperiences(ctx context.Context, query string, topN int, minSco
 	var candidates []expWithVec
 
 	var allVectors []model.PublicExperienceVector
-	if err := database.DB.Find(&allVectors).Error; err != nil {
+	if err := embedding.FilterVectors(ctx, database.DB, "embedding_config_id").Find(&allVectors).Error; err != nil {
 		return nil, fmt.Errorf("load public experience vectors: %w", err)
 	}
 
@@ -233,6 +225,9 @@ func SearchPublicExperiences(ctx context.Context, query string, topN int, minSco
 	var entries []scoreEntry
 
 	for _, c := range candidates {
+		if len(c.vec) != len(queryVec) {
+			continue
+		}
 		sim := vectorutils.CosineSimilarity(queryVec, c.vec)
 		if sim >= minScore {
 			entries = append(entries, scoreEntry{

@@ -79,6 +79,7 @@ export function checkDbEvidence(
   evidence: RagEvidence,
   session: RagSessionFacts,
   fixture: string,
+  productRoot: string,
 ): string[] {
   const failures: string[] = [];
   const document = evidence.document;
@@ -93,11 +94,21 @@ export function checkDbEvidence(
     document.active_revision_id !== uploaded.active_revision_id
   ) {
     failures.push("state: document is not the active, ready document in the created KB");
-  } else if (
-    !existsSync(document.file_path) ||
-    sha256(readFileSync(document.file_path)) !== sha256(readFileSync(fixture))
-  ) {
-    failures.push("state: uploaded source bytes differ from the versioned fixture");
+  } else {
+    // The database stores a slash-separated location relative to DATA_ROOT.
+    const storedPath = document.file_path;
+    const name = typeof storedPath === "string" ? path.posix.basename(storedPath) : "";
+    const uploadDir = path.posix.join("kb", String(kbId), "files");
+    if (!name || path.win32.basename(name) !== name || storedPath !== path.posix.join(uploadDir, name)) {
+      failures.push("state: uploaded source path is invalid for the created KB");
+    } else {
+      const uploadedFile = path.join(productRoot, storedPath);
+      if (!existsSync(uploadedFile)) {
+        failures.push("state: uploaded source file is missing from the product data root");
+      } else if (sha256(readFileSync(uploadedFile)) !== sha256(readFileSync(fixture))) {
+        failures.push("state: uploaded source bytes differ from the versioned fixture");
+      }
+    }
   }
   // The Agent must have exactly the one grant the workflow created.
   if (

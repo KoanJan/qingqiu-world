@@ -24,8 +24,9 @@ var alarmRegistry = &alarmRegistryType{}
 
 // alarmRegistryType serializes registration and cancellation of alarm waiters.
 type alarmRegistryType struct {
-	mu     sync.Mutex
-	alarms map[int64]*alarmRegistration // alarmID -> current waiter
+	mu      sync.Mutex
+	alarms  map[int64]*alarmRegistration // alarmID -> current waiter
+	waiters sync.WaitGroup
 }
 
 // alarmRegistration identifies the exact waiter that owns an alarm.
@@ -114,7 +115,7 @@ func registerAlarmGoroutine(event *model.Alarm) {
 		return
 	}
 
-	go func() {
+	alarmRegistry.waiters.Go(func() {
 		defer alarmRegistry.unregister(event.ID, registration)
 
 		until := time.Until(event.TriggerAt)
@@ -154,7 +155,7 @@ func registerAlarmGoroutine(event *model.Alarm) {
 		}
 
 		fireAlarm(event)
-	}()
+	})
 }
 
 // fireAlarm marks an alarm as triggered and sends it through

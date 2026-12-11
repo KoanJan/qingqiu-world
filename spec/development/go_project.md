@@ -15,6 +15,12 @@ These requirements apply to `server/` alongside the other development standards 
 - Include a relevant record ID, operation, and cause in diagnostic logs, while avoiding secrets, large amounts of private content, or complete model context.
 - Use a transaction when multiple records jointly express one fact. For asynchronous work, account for start, completion, cancellation, and state after restart. Do not rely on process-local state for a business result that must persist.
 
+## API Responses
+
+- JSON business endpoints use the shared [Go response declaration and helpers](../../server/internal/api/response/response.go). That package defines the response format, business codes, and their HTTP behavior.
+- Report the outcome of the business operation, including state that committed before a later step failed. Represent third-party outcomes as fields defined by the business endpoint. When callers need the original provider status and body for diagnosis, return them as data within the shared response.
+- Endpoints that serve a file or a stream follow the response contract for that protocol.
+
 ## Comments and Verification
 
 - Go comments should explain packages, exported types, functions, important branches, and easily misunderstood domain boundaries. Do not restate obvious steps in comments; preserve the non-obvious reasons.

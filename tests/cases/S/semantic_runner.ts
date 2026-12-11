@@ -27,7 +27,7 @@ import { TIMEOUT_STOP_REASON } from "./capture_monitor.ts";
 import type { StopReason } from "./capture_monitor.ts";
 import { missingProviderEnv } from "./provider_env.ts";
 import {
-  configureAndRestartSemanticServer,
+  configureSemanticServer,
   prepareSemanticServer,
   SEMANTIC_SERVER_STOP_TIMEOUT_MS,
 } from "./semantic_environment.ts";
@@ -513,7 +513,7 @@ export async function runSemanticCase<S extends BaseScenario>(
     );
     server = instance;
     await instance.start();
-    const llmId = await configureAndRestartSemanticServer(instance, record);
+    const llmId = await configureSemanticServer(instance, record);
     const context: WorkflowContext<S> = {
       record,
       scenario: definition.scenario,

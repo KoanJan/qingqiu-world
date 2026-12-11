@@ -16,6 +16,7 @@ import (
 	"qingqiu-world-server/internal/service/action"
 	"qingqiu-world-server/internal/service/agent"
 	comprehendTypes "qingqiu-world-server/internal/service/comprehend/types"
+	"qingqiu-world-server/internal/service/embedding"
 	"qingqiu-world-server/internal/service/eventqueue"
 	"qingqiu-world-server/internal/service/focusedwork"
 	"qingqiu-world-server/internal/service/kb"
@@ -160,7 +161,12 @@ func (w *work) Run(ctx context.Context) {
 
 		outgoing := &eventqueue.AgentEvent{Type: eventqueue.EventTypeWorkCompleted, SessionID: w.sessionID, TriggerAction: w.triggerAction,
 			Payload: &eventqueue.WorkCompletedPayload{WorkID: w.ID, Guidance: w.plan.Guidance, Status: status, WorkOutput: output, WorkError: workErr, CancelActionID: cancelActionID, CancelReason: cancelReason}}
-		err := database.DB.Transaction(func(tx *gorm.DB) error {
+		commitCtx, release, err := embedding.Begin(context.Background())
+		if err != nil {
+			return
+		}
+		defer release()
+		err = database.DB.WithContext(commitCtx).Transaction(func(tx *gorm.DB) error {
 			var err error
 			outgoing.EventID, err = memory.RecordReferencedEventTx(tx, model.EventTypeWorkCompleted, w.ID)
 			if err != nil {
@@ -605,18 +611,25 @@ func repairWorkResult(personID int64, wr model.Work) error {
 		status = "failure"
 	}
 	payload := &eventqueue.WorkCompletedPayload{WorkID: wr.ID, Guidance: wr.Description, Status: status, WorkOutput: handoff.Summary}
+	commitCtx, release, err := embedding.Begin(context.Background())
+	if err != nil {
+		return err
+	}
 	var eventID int64
-	err = database.DB.Transaction(func(tx *gorm.DB) error {
+	var eventCreated bool
+	err = database.DB.WithContext(commitCtx).Transaction(func(tx *gorm.DB) error {
 		var event model.Event
 		lookup := tx.Where("event_type = ? AND ref_id = ?", model.EventTypeWorkCompleted, wr.ID).Order("id").Take(&event).Error
 		if lookup != nil && lookup != gorm.ErrRecordNotFound {
 			return lookup
 		}
 		if lookup == gorm.ErrRecordNotFound {
-			event = model.Event{EventType: model.EventTypeWorkCompleted, RefID: wr.ID}
-			if err := tx.Create(&event).Error; err != nil {
-				return err
+			var lookupErr error
+			event.ID, lookupErr = memory.RecordReferencedEventTx(tx, model.EventTypeWorkCompleted, wr.ID)
+			if lookupErr != nil {
+				return lookupErr
 			}
+			eventCreated = true
 		}
 		eventID = event.ID
 		var person model.Person
@@ -628,12 +641,16 @@ func repairWorkResult(personID int64, wr model.Work) error {
 		}
 		// An existing Event without a buffer may already have been removed
 		// by Next. Do not reconstruct consumed deliveries from missing observations.
-		if lookup == nil {
+		if !eventCreated {
 			return nil
 		}
 		outgoing := &eventqueue.AgentEvent{Type: eventqueue.EventTypeWorkCompleted, SessionID: wr.SessionID, EventID: eventID, Payload: payload}
 		return eventqueue.AppendTx(tx, outgoing, personID)
 	})
+	if err == nil && eventCreated {
+		memory.EnqueueEventEmbedding(eventID, handoff.Summary)
+	}
+	release()
 	if err != nil {
 		return err
 	}

@@ -1,7 +1,9 @@
 package memory
 
 import (
+	"context"
 	"math"
+	"qingqiu-world-server/internal/service/embedding"
 	"time"
 
 	"qingqiu-world-server/internal/database"
@@ -85,6 +87,7 @@ func newObservation(personID, eventID int64) *model.AgentObservation {
 
 // propagateParams encodes the parameters needed for relevance propagation.
 type propagateParams struct {
+	ctx context.Context
 	// DeltaBase is the importance delta from the hit observation
 	DeltaBase float64
 	// HitEventID is the event_id of the observation that was hit
@@ -117,6 +120,9 @@ type observationWithContext struct {
 //
 // Each target independently checks the cooldown to prevent hot-loop inflation.
 func propagateRelevance(params propagateParams) {
+	if params.ctx == nil {
+		params.ctx = context.Background()
+	}
 	// Build a reverse index: event_id → position in the ordered list
 	// to find temporal neighbors efficiently.
 	eventPositions := make(map[int64]int)
@@ -215,7 +221,7 @@ func propagateSemantic(
 
 		// Load event vector for this observation
 		var ev model.EventVector
-		if err := database.DB.First(&ev, "event_id = ?", oc.EventID).Error; err != nil {
+		if err := embedding.FilterVectors(params.ctx, database.DB, "embedding_config_id").First(&ev, "event_id = ?", oc.EventID).Error; err != nil {
 			applogger.Error("failed to find event vector during context scoring", "event_id", oc.EventID, "error", err)
 			continue
 		}
@@ -224,7 +230,7 @@ func propagateSemantic(
 		}
 
 		storedEmbedding := vectorutils.BlobToFloat32Slice(ev.Embedding)
-		if storedEmbedding == nil {
+		if len(storedEmbedding) == 0 || len(storedEmbedding) != len(params.HitEmbedding) {
 			continue
 		}
 

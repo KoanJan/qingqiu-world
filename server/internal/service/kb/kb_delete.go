@@ -1,9 +1,11 @@
 package kb
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"qingqiu-world-server/internal/service/embedding"
 
 	"qingqiu-world-server/internal/config"
 	"qingqiu-world-server/internal/dops"
@@ -14,6 +16,13 @@ import (
 // rows are removed by dops in one transaction; service owns in-memory index and
 // filesystem cleanup because those resources are outside DB atomicity.
 func DeleteKnowledgeBase(kbID int64) error {
+	_, release, err := embedding.Begin(context.Background())
+	if err != nil {
+		return err
+	}
+	defer release()
+	storageLifecycle.Lock()
+	defer storageLifecycle.Unlock()
 	releaseindexManager(kbID)
 	releaseBM25Index(kbID)
 	applogger.Debug("KB delete: released in-memory indexes", "kb_id", kbID)

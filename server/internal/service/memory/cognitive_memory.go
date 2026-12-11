@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"fmt"
+	"qingqiu-world-server/internal/service/embedding"
 	"sort"
 	"strings"
 	"time"
@@ -54,10 +55,10 @@ const (
 // EmbedCognitiveText builds a rebuildable search representation. The caller
 // may preserve a concern or understanding without a vector on failure.
 func EmbedCognitiveText(ctx context.Context, value string) ([]float32, error) {
-	if embeddingSvc == nil {
+	if !EmbeddingAvailable() {
 		return nil, fmt.Errorf("embedding service unavailable")
 	}
-	return embeddingSvc.EmbedSingle(ctx, value)
+	return embedding.EmbedSingle(ctx, value, embeddingSvc)
 }
 
 // FindCognitiveMemories returns a bounded candidate list. An embedding miss or
@@ -101,10 +102,18 @@ func FindCognitiveMemories(ctx context.Context, personID int64, query string, fr
 		coverage += fmt.Sprintf(" Only the %d most recently reviewed memories were searched.", cognitiveCandidateScanWindow)
 	}
 	if strings.TrimSpace(query) != "" {
-		if embeddingSvc == nil {
+		ctx, release, err := embedding.Begin(ctx)
+		if err != nil {
+			return nil, false, coverage, err
+		}
+		defer release()
+		if err := loadCognitiveVectors(ctx, records, includeImpression); err != nil {
+			return nil, false, coverage, err
+		}
+		if !EmbeddingAvailable() {
 			coverage += " Semantic index unavailable; literal description candidates only."
 		} else {
-			vector, err := embeddingSvc.EmbedSingle(ctx, query)
+			vector, err := embedding.EmbedSingle(ctx, query, embeddingSvc)
 			if err != nil {
 				applogger.Error("cognitive memory semantic query failed", "person_id", personID, "error", err)
 				coverage += " Semantic query unavailable; literal description candidates only."

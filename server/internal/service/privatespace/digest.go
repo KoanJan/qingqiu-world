@@ -2,6 +2,7 @@ package privatespace
 
 import (
 	"context"
+	"qingqiu-world-server/internal/service/embedding"
 	"strings"
 	"time"
 
@@ -99,7 +100,12 @@ func (l *Loop) generateDigest() {
 	}
 
 	var eventID int64
-	err = database.DB.Transaction(func(tx *gorm.DB) error {
+	ctx, release, err := embedding.Begin(ctx)
+	if err != nil {
+		return
+	}
+	defer release()
+	err = database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var err error
 		eventID, err = memory.RecordReferencedEventTx(tx, model.EventTypePSDigest, record.ID)
 		if err != nil {

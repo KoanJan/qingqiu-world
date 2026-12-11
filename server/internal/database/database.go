@@ -49,7 +49,10 @@ func Init() {
 	}
 
 	dbPath := settings.DatabaseURL()
-	dsn := dbPath + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_txlock=immediate"
+	dsn, err := MainSQLiteFileURI(dbPath)
+	if err != nil {
+		panic(fmt.Sprintf("Failed to resolve database file URI: %v", err))
+	}
 
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
 		DefaultContextTimeout: 30 * time.Second,
@@ -113,6 +116,14 @@ func initializeCurrent(tx *gorm.DB, version string) error {
 				models[i] = &releasedLLMConfig{}
 			case *model.AgentEventBuffer:
 				models[i] = &releasedAgentEventBuffer{}
+			case *model.EmbeddingConfig:
+				models[i] = &releasedEmbeddingConfig{}
+			case *model.EventVector:
+				models[i] = &releasedEventVector{}
+			case *model.AgentExperienceVector:
+				models[i] = &releasedAgentExperienceVector{}
+			case *model.PublicExperienceVector:
+				models[i] = &releasedPublicExperienceVector{}
 			}
 		}
 	}

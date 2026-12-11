@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 
 	"qingqiu-world-server/internal/api/response"
 	"qingqiu-world-server/internal/database"
@@ -42,8 +44,13 @@ func (h *Handler) GetVersion(c *gin.Context) {
 // Returns zero-value response if user hasn't been set up yet.
 func (h *Handler) GetUserProfile(c *gin.Context) {
 	person, err := dops.GetCurrentUserPerson()
-	if err != nil {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		response.Success(c, gin.H{})
+		return
+	}
+	if err != nil {
+		applogger.Error("load user profile", "error", err)
+		response.InternalError(c, "Failed to load user profile")
 		return
 	}
 	response.Success(c, gin.H{
@@ -259,13 +266,11 @@ func (h *Handler) GetJinshuFile(c *gin.Context) {
 		return
 	}
 
-	fullPath := filepath.Join(baseDir, strconv.FormatInt(id, 10), filepath.Clean(filePath))
-
-	// Security: ensure the resolved path is within the jinshu base directory.
-	if !strings.HasPrefix(fullPath, baseDir) {
+	if !filepath.IsLocal(filePath) || filepath.Clean(filePath) == "." {
 		response.BadRequest(c, "invalid file path")
 		return
 	}
+	fullPath := filepath.Join(baseDir, strconv.FormatInt(id, 10), filePath)
 
 	data, err := os.ReadFile(fullPath)
 	if err != nil {

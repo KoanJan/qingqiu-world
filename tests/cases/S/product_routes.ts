@@ -30,5 +30,7 @@ export const KnowledgeBaseRoute = {
 export const SetupRoute = {
   USER_PROFILE: "/api/user-profile",
   LLM_CONFIGS: "/api/llm-configs",
-  EMBEDDING_CONFIG: "/api/embedding-config",
+  EMBEDDING_CONFIGS: "/api/embedding-configs",
+  EMBEDDING_STATUS: "/api/embedding-configs/status",
+  activateEmbedding: (id: number) => `/api/embedding-configs/${id}/activate`,
 } as const;

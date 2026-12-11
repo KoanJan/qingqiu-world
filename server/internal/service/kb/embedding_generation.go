@@ -2,152 +2,206 @@ package kb
 
 import (
 	"context"
-	"crypto/sha256"
+	"database/sql"
+	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"qingqiu-world-server/internal/config"
 	"qingqiu-world-server/internal/database"
-	"qingqiu-world-server/internal/dops"
 	applogger "qingqiu-world-server/internal/logger"
 	"qingqiu-world-server/internal/model"
-	"qingqiu-world-server/internal/service/llm"
+	"qingqiu-world-server/internal/service/embedding"
+	"qingqiu-world-server/internal/service/kb/paths"
+	"qingqiu-world-server/internal/service/vectorutils"
+
+	"gorm.io/gorm"
 )
 
-// recoverEmbeddingGenerations schedules an automatic rebuild when stored
-// vectors cannot be proven compatible with the configured embedding model.
-// Existing vectors remain readable until a complete replacement is verified.
-func recoverEmbeddingGenerations() {
-	cfg := dops.GetEmbeddingConfig()
-	if cfg == nil {
-		applogger.Warn("KB embedding generation check skipped: no embedding config")
-		return
-	}
-	fingerprint := embeddingFingerprint(cfg)
-	var knowledgeBases []model.KnowledgeBase
-	if err := database.DB.Find(&knowledgeBases).Error; err != nil {
-		applogger.Error("KB embedding generation check failed", "error", err)
-		return
-	}
-	for _, knowledgeBase := range knowledgeBases {
-		if knowledgeBase.VectorCount == 0 || knowledgeBase.EmbeddingFingerprint == fingerprint {
-			continue
-		}
-		if err := database.DB.Model(&model.KnowledgeBase{}).Where("id = ?", knowledgeBase.ID).Updates(map[string]interface{}{
-			"embedding_rebuild_status": model.KnowledgeBaseEmbeddingRebuildRunning,
-			"embedding_rebuild_error":  "",
-		}).Error; err != nil {
-			applogger.Error("KB embedding rebuild could not be scheduled", "kb_id", knowledgeBase.ID, "error", err)
-			continue
-		}
-		go rebuildEmbeddingGeneration(context.Background(), knowledgeBase.ID, cfg, fingerprint)
-	}
+type indexKey struct{ kbID, configID int64 }
+
+func graphPath(kbID, configID int64) string {
+	return filepath.Join(config.Get().DataRoot, filepath.FromSlash(paths.Graph(kbID, configID)))
 }
 
-func embeddingFingerprint(cfg *model.EmbeddingConfig) string {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("embedding-v1|%s|%s|%d", cfg.BaseURL, cfg.ModelID, embeddingDim)))
-	return fmt.Sprintf("sha256:v1:%x", sum[:])
+func vectorPath(kbID int64) string {
+	return filepath.Join(config.Get().GetKBDir(), fmt.Sprint(kbID), "vectors.db")
 }
 
-// rebuildEmbeddingGeneration writes a complete temporary vector database and
-// swaps it only after every active retrieval unit was embedded successfully.
-func rebuildEmbeddingGeneration(ctx context.Context, kbID int64, cfg *model.EmbeddingConfig, fingerprint string) {
-	var chunks []model.DocumentChunk
-	if err := database.DB.Table("document_chunks AS chunks").
-		Joins("JOIN documents AS documents ON documents.id = chunks.document_id").
-		Where("chunks.knowledge_base_id = ? AND chunks.deleted = 0 AND documents.status = ? AND chunks.revision_id = documents.active_revision_id", kbID, model.DocumentStatusReady).
-		Order("chunks.id ASC").Find(&chunks).Error; err != nil {
-		finishEmbeddingRebuild(kbID, fingerprint, 0, err)
-		return
-	}
-	service := llm.NewEmbeddingService(cfg.BaseURL, cfg.APIKey, cfg.ModelID, embeddingDim)
-	tmpPath := filepath.Join(config.Get().GetKBDir(), fmt.Sprintf("%d", kbID), "vectors.db.rebuild")
-	if err := os.Remove(tmpPath); err != nil && !os.IsNotExist(err) {
-		finishEmbeddingRebuild(kbID, fingerprint, 0, fmt.Errorf("remove stale temporary vector store: %w", err))
-		return
-	}
-	store, err := newVectorStore(tmpPath)
+func openExistingVectors(path string, configID int64) (*vectorStore, error) {
+	dsn, err := database.SQLiteFileURI(path, "mode=rw&_pragma=busy_timeout(5000)")
 	if err != nil {
-		finishEmbeddingRebuild(kbID, fingerprint, 0, err)
-		return
+		return nil, fmt.Errorf("resolve KB vector database URI: %w", err)
 	}
-	defer store.Close()
-	for start := 0; start < len(chunks); start += embedBatchSize {
-		end := start + embedBatchSize
-		if end > len(chunks) {
-			end = len(chunks)
-		}
-		texts := make([]string, end-start)
-		for i := start; i < end; i++ {
-			texts[i-start] = chunks[i].SearchText
-		}
-		vectors, err := service.Embed(ctx, texts)
-		if err != nil || len(vectors) != len(texts) {
-			if err == nil {
-				err = fmt.Errorf("embedding response count %d does not match request %d", len(vectors), len(texts))
-			}
-			finishEmbeddingRebuild(kbID, fingerprint, 0, err)
-			return
-		}
-		entries := make([]vectorEntry, len(vectors))
-		for i := range vectors {
-			entries[i] = vectorEntry{ChunkID: chunks[start+i].ID, Embedding: vectors[i]}
-		}
-		if err := store.InsertBatch(entries); err != nil {
-			finishEmbeddingRebuild(kbID, fingerprint, 0, err)
-			return
-		}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open KB vector database %q: %w", path, err)
 	}
-	store.Close()
-	if err := swapRebuiltVectorStore(kbID, tmpPath); err != nil {
-		finishEmbeddingRebuild(kbID, fingerprint, 0, err)
-		return
+	if err = db.Ping(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("open KB vector database %q: %w", path, err)
 	}
-	finishEmbeddingRebuild(kbID, fingerprint, len(chunks), nil)
+	return &vectorStore{db: db, configID: configID}, nil
 }
 
-func swapRebuiltVectorStore(kbID int64, temporaryPath string) error {
-	// Block lazy manager creation while the backing file changes. Existing
-	// readers retain their already-open SQLite handle until Close returns; new
-	// readers can only obtain a manager after the replacement is active.
+var storageLifecycle sync.Mutex
+
+func storeDocumentVectors(ctx context.Context, kbID int64, entries []vectorEntry) error {
+	storageLifecycle.Lock()
+	defer storageLifecycle.Unlock()
+	vs, err := openExistingVectors(vectorPath(kbID), embedding.ConfigID(ctx))
+	if err != nil {
+		return err
+	}
+	defer vs.Close()
+	return vs.InsertBatch(entries)
+}
+
+// EmbeddingStorage exposes the per-KB storage and index lifecycle to the switch coordinator.
+type EmbeddingStorage struct{}
+
+func (EmbeddingStorage) Store(ctx context.Context, kbID, configID, chunkID int64, fingerprint string, vector []float32) error {
+	storageLifecycle.Lock()
+	defer storageLifecycle.Unlock()
+	vs, err := openExistingVectors(vectorPath(kbID), configID)
+	if err != nil {
+		return err
+	}
+	defer vs.Close()
+	if len(vector) == 0 {
+		_, err = vs.db.ExecContext(ctx, "DELETE FROM vectors WHERE embedding_config_id=? AND chunk_id=?", configID, chunkID)
+	} else {
+		_, err = vs.db.ExecContext(ctx, `INSERT INTO vectors (embedding_config_id,chunk_id,source_fingerprint,embedding)
+		VALUES (?,?,?,?) ON CONFLICT(embedding_config_id,chunk_id) DO UPDATE SET source_fingerprint=excluded.source_fingerprint,embedding=excluded.embedding`,
+			configID, chunkID, fingerprint, vectorutils.Float32SliceToBlob(vector))
+	}
+	return err
+}
+
+func (EmbeddingStorage) Matches(ctx context.Context, kbID, configID, chunkID int64, fingerprint string, dimension int) (bool, error) {
+	storageLifecycle.Lock()
+	defer storageLifecycle.Unlock()
+	vs, err := openExistingVectors(vectorPath(kbID), configID)
+	if err != nil {
+		return false, err
+	}
+	defer vs.Close()
+	var blob []byte
+	err = vs.db.QueryRowContext(ctx, "SELECT embedding FROM vectors WHERE embedding_config_id=? AND chunk_id=? AND source_fingerprint=?", configID, chunkID, fingerprint).Scan(&blob)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil || len(blob) != dimension*4 {
+		return false, err
+	}
+	nonzero := false
+	for _, component := range vectorutils.BlobToFloat32Slice(blob) {
+		if math.IsNaN(float64(component)) || math.IsInf(float64(component), 0) {
+			return false, nil
+		}
+		nonzero = nonzero || component != 0
+	}
+	return nonzero, nil
+}
+
+func (EmbeddingStorage) Clean(ctx context.Context, kbID, configID int64) error {
+	storageLifecycle.Lock()
+	defer storageLifecycle.Unlock()
 	managersMu.Lock()
-	defer managersMu.Unlock()
-	if manager, exists := managers[kbID]; exists {
-		manager.Close()
-		delete(managers, kbID)
+	key := indexKey{kbID, configID}
+	if m := managers[key]; m != nil {
+		m.Close()
+		delete(managers, key)
 	}
-	activePath := filepath.Join(config.Get().GetKBDir(), fmt.Sprintf("%d", kbID), "vectors.db")
-	backupPath := activePath + ".previous"
-	_ = os.Remove(backupPath)
-	if err := os.Rename(activePath, backupPath); err != nil {
-		return fmt.Errorf("stage old vector store: %w", err)
+	managersMu.Unlock()
+	vs, err := openExistingVectors(vectorPath(kbID), configID)
+	if err != nil {
+		return err
 	}
-	if err := os.Rename(temporaryPath, activePath); err != nil {
-		_ = os.Rename(backupPath, activePath)
-		return fmt.Errorf("activate rebuilt vector store: %w", err)
+	defer vs.Close()
+	if _, err = vs.db.ExecContext(ctx, "DELETE FROM vectors WHERE embedding_config_id=?", configID); err != nil {
+		return err
 	}
-	_ = os.Remove(filepath.Join(config.Get().GetKBDir(), fmt.Sprintf("%d", kbID), "index.bin"))
+	for _, path := range []string{graphPath(kbID, configID), graphPath(kbID, configID) + ".tmp"} {
+		if err = os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
 	return nil
 }
 
-func finishEmbeddingRebuild(kbID int64, fingerprint string, count int, rebuildErr error) {
-	updates := map[string]interface{}{"embedding_fingerprint": fingerprint, "embedding_dimension": embeddingDim, "embedding_rebuild_status": model.KnowledgeBaseEmbeddingRebuildReady, "embedding_rebuild_error": "", "vector_count": count, "index_type": model.KnowledgeBaseIndexTypeFlat}
-	if rebuildErr != nil {
-		delete(updates, "embedding_fingerprint")
-		delete(updates, "embedding_dimension")
-		delete(updates, "vector_count")
-		delete(updates, "index_type")
-		updates["embedding_rebuild_status"] = model.KnowledgeBaseEmbeddingRebuildFailed
-		updates["embedding_rebuild_error"] = rebuildErr.Error()
-	}
-	if err := database.DB.Model(&model.KnowledgeBase{}).Where("id = ?", kbID).Updates(updates).Error; err != nil {
-		applogger.Error("KB embedding rebuild state update failed", "kb_id", kbID, "error", err)
+// CompleteLegacyVectorRecovery clears the migration warning in the same
+// transaction that publishes complete replacement vectors.
+func (EmbeddingStorage) CompleteLegacyVectorRecovery(tx *gorm.DB) error {
+	activeChunks := tx.Table("document_chunks AS c").Select("COUNT(*)").
+		Joins("JOIN documents AS d ON d.id = c.document_id").
+		Where("c.knowledge_base_id = knowledge_bases.id AND c.deleted = 0 AND c.revision_id = d.active_revision_id AND d.status = ?",
+			model.DocumentStatusReady)
+	return tx.Model(&model.KnowledgeBase{}).
+		Where("embedding_rebuild_status = ?", model.KnowledgeBaseEmbeddingRebuildRequired).
+		UpdateColumns(map[string]any{
+			"embedding_rebuild_status": model.KnowledgeBaseEmbeddingRebuildReady,
+			"embedding_rebuild_error":  "",
+			"vector_count":             gorm.Expr("(?)", activeChunks),
+			"deleted_count":            0,
+		}).Error
+}
+
+// RequestHNSWBuild lets each active KB manager apply its own build policy.
+func (EmbeddingStorage) RequestHNSWBuild(configID int64) {
+	workerChMu.Lock()
+	defer workerChMu.Unlock()
+	if workers == nil || !workers.ready || workers.ctx.Err() != nil {
 		return
 	}
-	if rebuildErr != nil {
-		applogger.Error("KB embedding rebuild failed; retained previous vectors", "kb_id", kbID, "error", rebuildErr)
-		return
+	ctx := workers.ctx
+	workers.done.Go(func() {
+		var ids []int64
+		if err := database.DB.WithContext(ctx).Model(&model.KnowledgeBase{}).Pluck("id", &ids).Error; err != nil {
+			applogger.Error("Read knowledge bases for graph build", "config_id", configID, "error", err)
+			return
+		}
+		for _, id := range ids {
+			if ctx.Err() != nil || embedding.ActiveConfigID() != configID {
+				return
+			}
+			if err := requestKBGraph(id, configID); err != nil {
+				applogger.Error("Prepare KB graph build", "kb_id", id, "error", err)
+			}
+		}
+	})
+}
+
+func requestKBGraph(kbID, configID int64) error {
+	storageLifecycle.Lock()
+	defer storageLifecycle.Unlock()
+	if embedding.ActiveConfigID() != configID {
+		return nil
 	}
-	applogger.Info("KB embedding rebuild completed", "kb_id", kbID, "vector_count", count)
+	m, err := indexFor(kbID, configID)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.loaded && !m.closing && m.indexType == model.KnowledgeBaseIndexTypeFlat {
+		m.checkFlatToHNSW()
+	}
+	return nil
+}
+
+// RecordDocumentVectorChanges describes revisions in the document's transaction.
+// A zero active revision removes all of its chunks from the candidate index.
+func RecordDocumentVectorChanges(tx *gorm.DB, docID, activeRevision int64) error {
+	if !embedding.Managed() {
+		return nil
+	}
+	var chunks []model.DocumentChunk
+	if err := tx.Select("id", "knowledge_base_id", "revision_id", "deleted").Where("document_id=?", docID).Find(&chunks).Error; err != nil {
+		return err
+	}
+	return embedding.RecordKBChunks(tx, chunks, activeRevision)
 }

@@ -102,7 +102,7 @@ func fallbackChunkLocator(chunkID int64, renderingVersion int, cause error) (str
 	if err := database.DB.Select("file_path, file_type").First(&document, chunk.DocumentID).Error; err != nil {
 		return "", fmt.Errorf("%w; load document: %v", cause, err)
 	}
-	rendered, err := extractDocumentForRendering(document.FilePath, renderingVersion)
+	rendered, err := extractStoredDocument(document, renderingVersion)
 	if err != nil {
 		return "", fmt.Errorf("%w; extract source for fallback locator: %v", cause, err)
 	}
@@ -128,10 +128,10 @@ func hasCompleteLocator(locator string) bool {
 	return decoded.FileType != "" && decoded.ChunkIndex >= 0 && decoded.LineStart > 0 && decoded.LineEnd > 0
 }
 
-// BackfillContentNodeLocators verifies only legacy revisions whose provenance
+// backfillContentNodeLocators verifies only legacy revisions whose provenance
 // state is unknown. A verified revision is never rescanned at startup; a failed
 // verification becomes repair-required and is left for an explicit re-upload.
-func BackfillContentNodeLocators() {
+func backfillContentNodeLocators() {
 	var revisions []model.DocumentRevision
 	if err := database.DB.Table("document_revisions AS revisions").
 		Select("revisions.*").
@@ -166,7 +166,7 @@ func BackfillContentNodeLocators() {
 			repairRequired++
 			continue
 		}
-		rendered, err := extractDocumentForRendering(document.FilePath, renderingVersion)
+		rendered, err := extractStoredDocument(document, renderingVersion)
 		if err != nil {
 			applogger.Error("KB provenance verification could not extract local upload", "document_id", document.ID, "revision_id", revision.ID, "path", document.FilePath, "error", err)
 			markRevisionProvenanceRepairRequired(revision.ID, fmt.Sprintf("Source extraction failed: %v", err))

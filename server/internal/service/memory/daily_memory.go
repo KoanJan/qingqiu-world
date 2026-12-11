@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"fmt"
+	"qingqiu-world-server/internal/service/embedding"
 	"sort"
 	"strings"
 	"time"
@@ -76,15 +77,20 @@ func RecallDailyMemories(ctx context.Context, personID, memoryID int64, query st
 		page.Items = rows
 		return page, nil
 	}
+	ctx, release, err := embedding.Begin(ctx)
+	if err != nil {
+		return page, err
+	}
+	defer release()
 	var rows []model.DailyMemory
 	if err := q.Order("start_at DESC, shard DESC").Find(&rows).Error; err != nil {
 		return page, err
 	}
 	if strings.TrimSpace(query) != "" {
 		var vector []float32
-		if embeddingSvc != nil {
+		if EmbeddingAvailable() {
 			var err error
-			vector, err = embeddingSvc.EmbedSingle(ctx, query)
+			vector, err = embedding.EmbedSingle(ctx, query, embeddingSvc)
 			if err != nil {
 				applogger.Error("daily memory semantic query failed", "person_id", personID, "error", err)
 				page.Coverage += " Only matching wording could be searched; related wording may be missed."
@@ -96,6 +102,9 @@ func RecallDailyMemories(ctx context.Context, personID, memoryID int64, query st
 			type ranked struct {
 				row   model.DailyMemory
 				score float64
+			}
+			if err := loadDailyVectors(ctx, rows); err != nil {
+				return page, err
 			}
 			candidates := make([]ranked, 0, len(rows))
 			missingVectors := false
@@ -508,10 +517,15 @@ func writeDailyMemoryGroup(ctx context.Context, personID int64, date string, gro
 	if err != nil {
 		return err
 	}
-	if embeddingSvc == nil {
+	if !EmbeddingAvailable() {
 		return fmt.Errorf("daily memory embedding service is not initialized")
 	}
-	vector, err := embeddingSvc.EmbedSingle(ctx, summary)
+	ctx, release, err := embedding.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	vector, err := embedding.EmbedSingle(ctx, summary, embeddingSvc)
 	if err != nil {
 		applogger.Error("daily memory embedding unavailable; row not written", "person_id", personID, "date", date, "group_type", group.Key.Type, "group_id", group.Key.ID, "error", err)
 		return err
@@ -533,5 +547,18 @@ func writeDailyMemoryGroup(ctx context.Context, personID int64, date string, gro
 		EndAt:     group.EndAt,
 		Embedding: vectorutils.Float32SliceToBlob(vector),
 	}
-	return database.DB.WithContext(ctx).Create(&row).Error
+	if !embedding.Managed() {
+		return database.DB.WithContext(ctx).Create(&row).Error
+	}
+	row.Embedding = []byte{}
+	return database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&row).Error; err != nil {
+			return err
+		}
+		source := embedding.Source{Kind: model.EmbeddingDailyMemory, ID: row.ID, Parts: []string{summary}}
+		if err := embedding.Save(ctx, tx, source, [][]float32{vector}); err != nil {
+			return err
+		}
+		return embedding.RecordSourceChange(tx, source.Kind, row.ID, 0, false)
+	})
 }

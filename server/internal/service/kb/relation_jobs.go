@@ -81,9 +81,9 @@ func EnqueueRelationRevalidationJob(relationID int64) error {
 	return nil
 }
 
-// StartRelationMaintenance starts the background consumer for pending relation
+// runRelationMaintenance starts the background consumer for pending relation
 // jobs. It only consumes explicit pending jobs; it never scans the entire KB.
-func StartRelationMaintenance(ctx context.Context) {
+func runRelationMaintenance(ctx context.Context) {
 	applogger.Info("KB relation maintenance started", "interval", relationMaintenanceInterval.String(), "batch_limit", relationJobBatchLimit)
 	processPendingRelationJobs(ctx, relationJobBatchLimit, "startup")
 

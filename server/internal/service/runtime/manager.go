@@ -10,7 +10,6 @@ package runtime
 import (
 	"context"
 	"sync"
-	"time"
 
 	"gorm.io/gorm"
 
@@ -18,6 +17,7 @@ import (
 	applogger "qingqiu-world-server/internal/logger"
 	"qingqiu-world-server/internal/model"
 	"qingqiu-world-server/internal/notification"
+	"qingqiu-world-server/internal/service/embedding"
 	"qingqiu-world-server/internal/service/eventqueue"
 	"qingqiu-world-server/internal/service/memory"
 )
@@ -58,6 +58,9 @@ func (rm *runtimeManager) StartRuntime(agentConfigID int64) {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
 
+	if rm.rootCtx.Err() != nil {
+		return
+	}
 	if _, ok := rm.runtimes[agentConfigID]; ok {
 		return
 	}
@@ -127,28 +130,16 @@ func (rm *runtimeManager) StopAll() {
 //
 // After Shutdown returns, it is safe to Unsubscribe from the event queue
 // and release their subscription resources.
-func (rm *runtimeManager) Shutdown(timeout time.Duration) {
-	// Phase 1: Signal all runtimes to stop
+func (rm *runtimeManager) Shutdown() {
 	rm.StopAll()
+	rm.wg.Wait()
+	// An in-flight work may have persisted and registered an alarm after
+	// StopAll's first cancellation. Its durable row remains for the next start.
+	CancelAlarms()
+	alarmRegistry.waiters.Wait()
+	applogger.Info("All agent runtimes exited cleanly")
 
-	// Phase 2: Wait for all event loop goroutines to return.
-	// Each event loop waits for its active works and draft handler
-	// before returning, so when wg.Wait() completes, everything is done.
-	done := make(chan struct{})
-	go func() {
-		rm.wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		applogger.Info("All agent runtimes exited cleanly")
-	case <-time.After(timeout):
-		applogger.Error("Agent runtimes shutdown timed out", "timeout", timeout)
-	}
-
-	// Phase 3: Release subscription resources; pending rows remain durable.
-	// All work goroutines have finished — none will try to send events.
+	// Release subscriptions once their producers have stopped.
 	rm.mu.Lock()
 	for agentConfigID := range rm.runtimes {
 		eventqueue.Unsubscribe(rm.runtimes[agentConfigID].agentPersonID)
@@ -164,9 +155,9 @@ func (rm *runtimeManager) Shutdown(timeout time.Duration) {
 var globalRuntimeManager *runtimeManager
 
 // Shutdown gracefully shuts down all agent runtimes.
-func Shutdown(timeout time.Duration) {
+func Shutdown() {
 	if globalRuntimeManager != nil {
-		globalRuntimeManager.Shutdown(timeout)
+		globalRuntimeManager.Shutdown()
 	}
 }
 
@@ -252,7 +243,12 @@ func SendNewMessageEvent(sessionID, messageID, personID int64, content, speakerN
 
 	var eventID int64
 	var recipients []int64
-	err := database.DB.Transaction(func(tx *gorm.DB) error {
+	ctx, release, err := embedding.Begin(context.Background())
+	if err != nil {
+		return
+	}
+	defer release()
+	err = database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var err error
 		recipients, err = messageRecipientsTx(tx, sessionID, personID)
 		if err != nil {

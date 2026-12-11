@@ -218,11 +218,10 @@ func homeDir() string {
 	return os.Getenv("HOME")
 }
 
-// expandHome replaces a leading ~/ in the path with the user's home directory.
-// Returns the path unchanged if it does not start with ~/.
-func expandHome(path string) string {
-	if len(path) >= 2 && path[:2] == "~/" {
-		return filepath.Join(homeDir(), path[2:])
+// expandHome resolves paths under the current user's home directory.
+func expandHome(name string) string {
+	if relative, ok := strings.CutPrefix(filepath.ToSlash(name), "~/"); ok {
+		return filepath.Join(homeDir(), relative)
 	}
-	return path
+	return name
 }

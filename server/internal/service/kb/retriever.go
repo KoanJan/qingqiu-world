@@ -7,27 +7,11 @@ import (
 	"sync"
 
 	"qingqiu-world-server/internal/database"
-	"qingqiu-world-server/internal/dops"
 	applogger "qingqiu-world-server/internal/logger"
 	"qingqiu-world-server/internal/model"
 	"qingqiu-world-server/internal/schema"
-	"qingqiu-world-server/internal/service/llm"
+	"qingqiu-world-server/internal/service/embedding"
 )
-
-// getEmbeddingService creates an EmbeddingService from the global config.
-func getEmbeddingService() (*llm.EmbeddingService, error) {
-	config := dops.GetEmbeddingConfig()
-	if config == nil {
-		return nil, fmt.Errorf("no global embedding config")
-	}
-	return llm.NewEmbeddingService(config.BaseURL, config.APIKey, config.ModelID, embeddingDim), nil
-}
-
-// getEmbeddingServiceForKB creates an EmbeddingService instance for a knowledge base.
-// Deprecated: use getEmbeddingService() instead.
-func getEmbeddingServiceForKB(kbID int64) (*llm.EmbeddingService, error) {
-	return getEmbeddingService()
-}
 
 const (
 	// candidateFetchFactor enlarges the vector-index fetch when a document
@@ -46,15 +30,13 @@ const (
 	DefaultKeywordRatio = 0.3
 )
 
-// getKeywordRatio loads the per-KB keyword score weight (alpha) used by
-// hybrid retrieval: score = (1-alpha)*vector + alpha*keyword. The value is
-// clamped to [0, 1]. On load failure it falls back to the default and logs;
-// a missing configuration must not break retrieval.
-func getKeywordRatio(kbID int64) float64 {
+// retrievalSettings loads the KB's hybrid weight and whether its legacy vector
+// store is awaiting the first rebuild. An invalid weight is clamped to [0, 1].
+func retrievalSettings(kbID int64) (float64, bool) {
 	var kb model.KnowledgeBase
-	if err := database.DB.Select("keyword_ratio").First(&kb, kbID).Error; err != nil {
-		applogger.Warn("search: failed to load keyword ratio, using default", "kb_id", kbID, "error", err)
-		return DefaultKeywordRatio
+	if err := database.DB.Select("keyword_ratio", "embedding_rebuild_status").First(&kb, kbID).Error; err != nil {
+		applogger.Warn("search: failed to load retrieval settings, using default", "kb_id", kbID, "error", err)
+		return DefaultKeywordRatio, false
 	}
 	ratio := kb.KeywordRatio
 	if ratio < 0 || ratio > 1 {
@@ -65,7 +47,7 @@ func getKeywordRatio(kbID int64) float64 {
 			ratio = 1
 		}
 	}
-	return ratio
+	return ratio, kb.EmbeddingRebuildStatus == model.KnowledgeBaseEmbeddingRebuildRequired
 }
 
 // searchOneKB searches a single knowledge base for relevant chunks.
@@ -84,7 +66,7 @@ func searchOneKB(ctx context.Context, kbID int64, query string, topK int, docIDs
 		topK = DefaultSearchTopK
 	}
 
-	alpha := getKeywordRatio(kbID)
+	alpha, rebuildRequired := retrievalSettings(kbID)
 
 	fetchK := topK
 	if len(docIDs) > 0 {
@@ -107,23 +89,31 @@ func searchOneKB(ctx context.Context, kbID int64, query string, topK int, docIDs
 	var vecCandidates, kwCandidates []searchCandidate
 
 	if alpha < 1 {
-		embService, err := getEmbeddingService()
+		ctx, release, err := embedding.Begin(ctx)
 		if err != nil {
 			return nil, err
 		}
-		queryVec, err := embService.EmbedSingle(ctx, query)
-		if err != nil {
-			return nil, fmt.Errorf("failed to embed query: %w", err)
+		defer release()
+		if rebuildRequired && embedding.ConfigID(ctx) == 0 {
+			if alpha == 0 {
+				return nil, fmt.Errorf("knowledge base %d requires a vector rebuild before vector search", kbID)
+			}
+			alpha = 1
+		} else {
+			queryVec, err := embedding.EmbedSingle(ctx, query, nil)
+			if err != nil {
+				return nil, fmt.Errorf("failed to embed query: %w", err)
+			}
+			mgr, err := getOrCreateIndexManager(ctx, kbID)
+			if err != nil {
+				return nil, fmt.Errorf("failed to get index manager: %w", err)
+			}
+			candidates, err := mgr.Search(queryVec, fetchK)
+			if err != nil {
+				return nil, fmt.Errorf("search failed: %w", err)
+			}
+			vecCandidates = tracker.FilterCandidates(candidates)
 		}
-		mgr, err := getOrCreateIndexManager(kbID)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get index manager: %w", err)
-		}
-		candidates, err := mgr.Search(queryVec, fetchK)
-		if err != nil {
-			return nil, fmt.Errorf("search failed: %w", err)
-		}
-		vecCandidates = tracker.FilterCandidates(candidates)
 	}
 
 	if alpha > 0 {
@@ -286,6 +276,11 @@ func filterCandidatesByDocuments(candidates []searchCandidate, docIDs []int64) (
 // When documentTitle is non-empty, each KB's results are restricted to the
 // documents whose titles match it (see SearchKBFiltered).
 func searchMultiKB(ctx context.Context, kbIDs []int64, query string, topK int, documentTitle string) ([]schema.SearchResult, error) {
+	ctx, release, err := embedding.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	if topK <= 0 {
 		topK = DefaultSearchTopK
 	}

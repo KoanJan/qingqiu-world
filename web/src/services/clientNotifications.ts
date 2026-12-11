@@ -9,6 +9,7 @@ export const CLIENT_NOTIFICATION_TYPES = {
   JINSHU_UPDATED: 'jinshu.updated',
   PUBLIC_EXPERIENCE_UPDATED: 'public_experience.updated',
   PUBLIC_EXPERIENCE_DELETED: 'public_experience.deleted',
+  EMBEDDING_SWITCH_UPDATED: 'embedding.switch.updated',
   STREAM_RECONNECTED: 'system.stream_reconnected',
 } as const;
 

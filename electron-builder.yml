@@ -5,6 +5,7 @@ directories:
 files:
   - electron/dist/**/*
   - web-dist/**/*
+  - server/internal/service/kb/assets/LICENSE.tiktoken
 mac:
   artifactName: "${name}-${version}-mac-${arch}.${ext}"
   target:

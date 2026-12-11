@@ -74,12 +74,9 @@ export function getProjectRoot(): string {
 
 /** Returns the path to the server executable binary, located in server/ under project root or resources. */
 export function getServerExecutable(): string {
-  if (isDev()) {
-    const exeName = process.platform === 'win32' ? 'qingqiu-world-server.exe' : 'qingqiu-world-server';
-    return path.join(getProjectRoot(), 'server', exeName);
-  }
+  const root = isDev() ? getProjectRoot() : process.resourcesPath;
   const exeName = process.platform === 'win32' ? 'qingqiu-world-server.exe' : 'qingqiu-world-server';
-  return path.join(process.resourcesPath, 'server', exeName);
+  return path.join(root, 'server', exeName);
 }
 
 /** Returns the working directory for spawning the server process. */

@@ -4,6 +4,7 @@ import { PlusOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import AgentAvatar from './AgentAvatar';
 import CardActions from './CardActions';
+import CardListContent, { type ListLoadState } from './CardListContent';
 import { LLMProbeStatus, type Agent, type LLMConfig } from '../types';
 import { agentApi, llmConfigApi, uploadApi } from '../services/api';
 import { logger } from '../logger';
@@ -22,7 +23,7 @@ const AgentConfig: React.FC<AgentConfigProps> = ({ showCreate, onCreateClose, on
   const { t } = useTranslation();
   const [agents, setAgents] = useState<Agent[]>([]);
   const [llmConfigs, setLLMConfigs] = useState<LLMConfig[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loadState, setLoadState] = useState<ListLoadState>('loading');
   const [modalVisible, setModalVisible] = useState(false);
   const [form] = Form.useForm();
   const [createAvatarFile, setCreateAvatarFile] = useState<File | null>(null);
@@ -33,17 +34,15 @@ const AgentConfig: React.FC<AgentConfigProps> = ({ showCreate, onCreateClose, on
   }, [createAvatarPreview]);
 
   const loadAgents = useCallback(async () => {
-    setLoading(true);
     try {
       const response = await agentApi.list();
       setAgents(response.data);
+      setLoadState('loaded');
     } catch (error) {
       logger.error('Failed to load agents', error);
-      message.error(t('messages.loadFailed'));
-    } finally {
-      setLoading(false);
+      setLoadState('failed');
     }
-  }, [t]);
+  }, []);
 
   useEffect(() => {
     void loadAgents();
@@ -136,12 +135,8 @@ const AgentConfig: React.FC<AgentConfigProps> = ({ showCreate, onCreateClose, on
   return (
     <>
       <div className="item-card-grid">
-        {loading ? (
-          <div className="empty-state-text">{t('sidebar.loading')}</div>
-        ) : agents.length === 0 ? (
-          <div className="empty-state-text">{t('sidebar.noAgent')}</div>
-        ) : (
-          agents.map(agent => (
+        <CardListContent loadState={loadState} empty={agents.length === 0} emptyMessage={t('sidebar.noAgent')}>
+          {agents.map(agent => (
             <div className="item-card item-card-block" key={agent.id}>
               <AgentAvatar avatar={agent.avatar} size={44} iconSize={20} borderRadius="10px" />
               <div className="item-card-block-name">{agent.name}</div>
@@ -150,8 +145,8 @@ const AgentConfig: React.FC<AgentConfigProps> = ({ showCreate, onCreateClose, on
                 onDelete={(event) => handleDelete(agent, event)}
               />
             </div>
-          ))
-        )}
+          ))}
+        </CardListContent>
       </div>
 
       <Modal title={t('agent.create')} open={modalVisible} onOk={() => form.submit()} onCancel={closeCreate} okText={t('common.create')} cancelText={t('common.cancel')} width={600}>

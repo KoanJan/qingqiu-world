@@ -20,6 +20,7 @@ const (
 	NotificationJinshuUpdated           NotificationType = "jinshu.updated"
 	NotificationPublicExperienceUpdated NotificationType = "public_experience.updated"
 	NotificationPublicExperienceDeleted NotificationType = "public_experience.deleted"
+	NotificationEmbeddingSwitchUpdated  NotificationType = "embedding.switch.updated"
 )
 
 // ClientNotification is the protocol notification accepted by Hub. Data remains unencoded
@@ -55,13 +56,15 @@ type Subscription interface {
 type Hub interface {
 	Subscribe(humanPersonID int64) Subscription
 	Publish(humanPersonID int64, notification ClientNotification)
+	// CloseAll ends the hub's lifetime and closes existing or later subscriptions.
 	CloseAll()
 }
 type hub struct {
 	// mu protects both the subscriber sets and channel close/send lifecycle.
 	// Publish holds RLock while sending so Close cannot close a selected channel.
-	mu    sync.RWMutex
-	conns map[int64]map[*subscription]struct{}
+	mu     sync.RWMutex
+	conns  map[int64]map[*subscription]struct{}
+	closed bool
 	// seq gives each emitted envelope a process-local, monotonic notification ID.
 	seq atomic.Uint64
 }
@@ -80,11 +83,15 @@ func NewHub() Hub { return &hub{conns: make(map[int64]map[*subscription]struct{}
 func (h *hub) Subscribe(humanPersonID int64) Subscription {
 	s := &subscription{hub: h, humanPersonID: humanPersonID, ch: make(chan NotificationEnvelope, 256)}
 	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		close(s.ch)
+		return s
+	}
 	if h.conns[humanPersonID] == nil {
 		h.conns[humanPersonID] = make(map[*subscription]struct{})
 	}
 	h.conns[humanPersonID][s] = struct{}{}
-	h.mu.Unlock()
 	return s
 }
 func (s *subscription) Notifications() <-chan NotificationEnvelope { return s.ch }
@@ -131,6 +138,7 @@ func (h *hub) Publish(humanPersonID int64, notification ClientNotification) {
 func (h *hub) CloseAll() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.closed = true
 	for _, set := range h.conns {
 		for s := range set {
 			close(s.ch)

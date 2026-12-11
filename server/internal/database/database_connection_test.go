@@ -2,6 +2,8 @@ package database
 
 import (
 	"database/sql"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -9,7 +11,11 @@ import (
 )
 
 func TestInitConfiguresSQLiteJournalBusyTimeoutAndWriteLock(t *testing.T) {
-	t.Setenv("DATA_ROOT", t.TempDir())
+	folder := "资料 #100%"
+	if runtime.GOOS != "windows" {
+		folder += " ?"
+	}
+	t.Setenv("DATA_ROOT", filepath.Join(t.TempDir(), folder))
 	config.Init()
 	previous := DB
 	Init()
@@ -39,7 +45,11 @@ func TestInitConfiguresSQLiteJournalBusyTimeoutAndWriteLock(t *testing.T) {
 	if err := DB.Exec("CREATE TABLE lock_probe (id INTEGER NOT NULL PRIMARY KEY)").Error; err != nil {
 		t.Fatal(err)
 	}
-	contender, err := sql.Open("sqlite", config.Get().DatabaseURL()+"?_pragma=busy_timeout(1)")
+	dsn, err := SQLiteFileURI(config.Get().DatabaseURL(), "mode=rw&_pragma=busy_timeout(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contender, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		t.Fatal(err)
 	}

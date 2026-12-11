@@ -13,16 +13,12 @@ import (
 
 // resolveSpeechDataPath confines a relative storage path beneath DATA_ROOT/speech.
 func resolveSpeechDataPath(relativePath string) (string, error) {
-	clean := filepath.Clean(relativePath)
-	if clean == "." || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+	// Older Windows builds persisted native backslashes.
+	localPath, err := filepath.Localize(strings.ReplaceAll(relativePath, `\`, "/"))
+	if err != nil || localPath == "." {
 		return "", fmt.Errorf("invalid speech relative path")
 	}
-	root := filepath.Join(config.Get().DataRoot, "speech")
-	path := filepath.Join(root, clean)
-	if !strings.HasPrefix(path, root+string(filepath.Separator)) {
-		return "", fmt.Errorf("speech path escapes data root")
-	}
-	return path, nil
+	return filepath.Join(config.Get().DataRoot, "speech", localPath), nil
 }
 
 // ResolveStoredAudio resolves a persisted History audio relative path safely.

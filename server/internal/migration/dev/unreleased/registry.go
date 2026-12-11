@@ -39,4 +39,32 @@ var registered = []Step{
 		Description:  "Convert scheduled records and deliveries to Alarm reminders",
 		Convert:      scripts.Convert4,
 	},
+	{
+		BaseRelease:  "0.1.21",
+		FromRevision: 4,
+		Revision:     5,
+		Description:  "Store embedding configurations and isolate vectors by configuration",
+		Convert:      scripts.Convert5,
+	},
+	{
+		BaseRelease:  "0.1.21",
+		FromRevision: 5,
+		Revision:     6,
+		Description:  "Backfill missing embedding configuration names from model IDs",
+		Convert:      scripts.Convert6,
+	},
+	{
+		BaseRelease:  "0.1.21",
+		FromRevision: 6,
+		Revision:     7,
+		Description:  "Store knowledge base file locations relative to the data root",
+		Convert:      scripts.Convert7,
+	},
+	{
+		BaseRelease:  "0.1.21",
+		FromRevision: 7,
+		Revision:     8,
+		Description:  "Store the request batch size for embedding rebuilds",
+		Convert:      scripts.Convert8,
+	},
 }

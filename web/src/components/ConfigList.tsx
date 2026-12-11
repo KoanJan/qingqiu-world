@@ -1,7 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Modal, Input, message, Form } from 'antd';
+import React, { useEffect, useState } from 'react';
+import { Input, message, Form } from 'antd';
 import { useTranslation } from 'react-i18next';
 import CardActions from './CardActions';
+import CardListContent, { type ListLoadState } from './CardListContent';
+import ConfigFormModal from './ConfigFormModal';
+import ListCard from './ListCard';
 import { logger } from '../logger';
 import { confirmDelete } from '../utils/confirm';
 
@@ -39,12 +42,8 @@ interface ConfigListProps<T extends { id: number }> {
   // title attribute is attached so hovering the line reveals its full content
   // even when it's truncated by ellipsis.
   secondaryField: string;
-  // CSS class for the grid container. Defaults to 'list-grid-2'; pass e.g.
-  // 'list-grid-3' to switch column count.
-  gridClassName?: string;
   editInitialValues?: (item: T) => Record<string, unknown>;
-  // Optional per-item meta cluster rendered at the card's top-right (same
-  // slot as KB cards' index-type tag). Returning null renders nothing.
+  // Optional metadata shown in the card footer.
   renderMeta?: (item: T) => React.ReactNode;
   // Optional extra action button rendered in the card's bottom-right hover
   // action area, before edit/delete. Returning null hides it for an item.
@@ -66,39 +65,37 @@ export default function ConfigList<T extends { id: number }>({
   beforeDelete,
   primaryField,
   secondaryField,
-  gridClassName,
   editInitialValues,
   renderMeta,
   renderExtraAction,
 }: ConfigListProps<T>) {
   const { t } = useTranslation();
   const [configs, setConfigs] = useState<T[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadState, setLoadState] = useState<ListLoadState>('loading');
   const [modalVisible, setModalVisible] = useState(false);
   const [editModalVisible, setEditModalVisible] = useState(false);
   const [form] = Form.useForm();
   const [editForm] = Form.useForm();
   const [editingConfig, setEditingConfig] = useState<T | null>(null);
 
-  const loadConfigs = useCallback(async () => {
-    setLoading(true);
-    try {
-      const response = await api.list();
-      setConfigs(response.data);
-      setLoadFailed(false);
-    } catch (error) {
-      setLoadFailed(true);
-      logger.error(`Failed to load ${i18nPrefix}:`, error);
-      message.error(t('messages.loadFailed'));
-    } finally {
-      setLoading(false);
-    }
-  }, [api, i18nPrefix, t]);
-
   useEffect(() => {
-    loadConfigs();
-  }, [loadConfigs, refreshKey]);
+    let current = true;
+    const loadConfigs = async () => {
+      setLoadState('loading');
+      try {
+        const response = await api.list();
+        if (!current) return;
+        setConfigs(response.data);
+        setLoadState('loaded');
+      } catch (error) {
+        if (!current) return;
+        logger.error(`Failed to load ${i18nPrefix}:`, error);
+        setLoadState('failed');
+      }
+    };
+    void loadConfigs();
+    return () => { current = false; };
+  }, [api, i18nPrefix, refreshKey]);
 
   useEffect(() => {
     if (showCreate) {
@@ -112,14 +109,18 @@ export default function ConfigList<T extends { id: number }>({
     onCreateClose?.();
   };
 
+  const handleEditClose = () => {
+    setEditModalVisible(false);
+    editForm.resetFields();
+    setEditingConfig(null);
+  };
+
   const handleCreate = async (values: Record<string, unknown>) => {
     try {
       const response = await api.create(values);
       const updated = [response.data, ...configs];
       setConfigs(updated);
-      setModalVisible(false);
-      form.resetFields();
-      onCreateClose?.();
+      handleModalClose();
       message.success(t(`${i18nPrefix}.createSuccess`));
       onSelectConfig?.(response.data);
       onCreated?.(response.data, updated);
@@ -142,9 +143,7 @@ export default function ConfigList<T extends { id: number }>({
         newConfigs[index] = response.data;
         setConfigs(newConfigs);
       }
-      setEditModalVisible(false);
-      editForm.resetFields();
-      setEditingConfig(null);
+      handleEditClose();
       message.success(t(`${i18nPrefix}.updateSuccess`));
       onSelectConfig?.(response.data);
       onSaved?.(response.data);
@@ -215,83 +214,54 @@ export default function ConfigList<T extends { id: number }>({
   return (
     <>
       <div>
-        {loading ? (
-          <div className="empty-state-text">{t('sidebar.loading')}</div>
-        ) : loadFailed ? (
-          <div className="empty-state-text">{t('messages.loadFailed')}</div>
-        ) : configs.length === 0 ? (
-          <div className="empty-state-text">{t(`${i18nPrefix}.noConfig`)}</div>
-        ) : (
-          <div className={gridClassName || 'list-grid-2'}>
+        <CardListContent loadState={loadState} empty={configs.length === 0} emptyMessage={t(`${i18nPrefix}.noConfig`)}>
+          <div className="card-list-grid">
             {configs.map(config => {
               const record = config as Record<string, unknown>;
               const primary = String(record[primaryField]);
               const secondary = String(record[secondaryField]);
               return (
-              <div key={config.id} className="item-card">
-                <div className="item-card-header">
-                  <div className="item-card-info">
-                    <div className="item-card-name">
-                      {primary}
-                    </div>
-                    <div className="item-card-desc" title={secondary}>
-                      {secondary}
-                    </div>
-                  </div>
-                  {renderMeta && <div className="item-card-meta">{renderMeta(config)}</div>}
-                </div>
-                <CardActions
-                  onEdit={(e) => { e.stopPropagation(); handleEdit(config); }}
-                  onDelete={(e) => handleDelete(config.id, e)}
-                >
-                  {renderExtraAction && renderExtraAction(config)}
-                </CardActions>
-              </div>
+                <ListCard
+                  key={config.id}
+                  title={primary}
+                  description={secondary}
+                  meta={renderMeta?.(config)}
+                  actions={(
+                    <CardActions
+                      onEdit={(e) => { e.stopPropagation(); handleEdit(config); }}
+                      onDelete={(e) => handleDelete(config.id, e)}
+                    >
+                      {renderExtraAction?.(config)}
+                    </CardActions>
+                  )}
+                />
               );
             })}
           </div>
-        )}
+        </CardListContent>
       </div>
 
-      <Modal
+      <ConfigFormModal
         title={t(`${i18nPrefix}.create`)}
         open={modalVisible}
-        onOk={() => form.submit()}
-        onCancel={handleModalClose}
+        form={form}
+        onFinish={handleCreate}
+        onClose={handleModalClose}
         okText={t('common.create')}
-        cancelText={t('common.cancel')}
       >
-        <Form
-          form={form}
-          layout="vertical"
-          onFinish={handleCreate}
-          style={{ marginTop: '16px' }}
-        >
-          {renderFormFields()}
-        </Form>
-      </Modal>
+        {renderFormFields()}
+      </ConfigFormModal>
 
-      <Modal
+      <ConfigFormModal
         title={t(`${i18nPrefix}.edit`)}
         open={editModalVisible}
-        onOk={() => editForm.submit()}
-        onCancel={() => {
-          setEditModalVisible(false);
-          editForm.resetFields();
-          setEditingConfig(null);
-        }}
+        form={editForm}
+        onFinish={handleUpdate}
+        onClose={handleEditClose}
         okText={t('common.update')}
-        cancelText={t('common.cancel')}
       >
-        <Form
-          form={editForm}
-          layout="vertical"
-          onFinish={handleUpdate}
-          style={{ marginTop: '16px' }}
-        >
-          {renderFormFields()}
-        </Form>
-      </Modal>
+        {renderFormFields()}
+      </ConfigFormModal>
     </>
   );
 }

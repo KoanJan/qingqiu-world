@@ -109,7 +109,7 @@ export function ragWorkflow(caseDir: string): SemanticWorkflow<ScenarioData> {
         modelCalls: evidence.works.length
           ? evidence.interactions.filter((item) => item.type === InteractionType.RESPONSE).length
           : null,
-        failures: checksPerformed ? checkDbEvidence(evidence, session, fixture) : [],
+        failures: checksPerformed ? checkDbEvidence(evidence, session, fixture, path.join(record.dataDir, "product")) : [],
         checksPerformed,
       };
     },
