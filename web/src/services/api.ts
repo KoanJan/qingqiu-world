@@ -1,6 +1,6 @@
 import axios from 'axios';
 import { logger } from '../logger';
-import type { Session, Message, LLMConfig, EmbeddingConfig, Agent, AgentBrief, SearchConfig, KnowledgeBase, Document, SearchResult, SessionAgentStatus, UserProfile, SystemLLMConfig, PublicExperience, UploadedSkill, ActivityPage, ActivityAgent, ActivityWorkspacePage, ActivityWorkPage, Jinshu, KBAccessPerson, TTSProviderDefinition, TTSRenderer, TTSRendererDetail, AgentVoice } from '../types';
+import type { Session, Message, LLMConfig, EmbeddingConfig, EmbeddingSwitchStatus, Agent, AgentBrief, SearchConfig, KnowledgeBase, Document, SearchResult, SessionAgentStatus, UserProfile, SystemLLMConfig, PublicExperience, UploadedSkill, ActivityPage, ActivityAgent, ActivityWorkspacePage, ActivityWorkPage, Jinshu, KBAccessPerson, TTSProviderDefinition, TTSRenderer, TTSRendererDetail, AgentVoice } from '../types';
 
 declare global {
   interface Window {
@@ -26,14 +26,13 @@ function resolvePort(): Promise<number> {
   if (resolvedPort !== null) return Promise.resolve(resolvedPort);
   if (portPromise) return portPromise;
 
-  portPromise = (async () => {
+  const requestedPort = (async () => {
     try {
       const hasApi = !!window.electronAPI;
       logger.debug('[api] electronAPI available:', hasApi);
       const port = await window.electronAPI?.getServerPort();
       logger.debug('[api] got port from IPC:', port);
       if (port && port > 0) {
-        resolvedPort = port;
         logger.info('[api] resolved dynamic port:', port);
         return port;
       }
@@ -42,12 +41,15 @@ function resolvePort(): Promise<number> {
     }
     // Non-Electron (browser/Docker): use relative URLs, let the serving host proxy /api.
     // Dev mode relies on Vite proxy; Docker uses nginx reverse proxy.
-    resolvedPort = -1;
     logger.info('[api] using relative API path (non-Electron)');
     return -1;
   })();
 
-  return portPromise;
+  portPromise = requestedPort;
+  void requestedPort.then((port) => {
+    if (portPromise === requestedPort) resolvedPort = port;
+  });
+  return requestedPort;
 }
 
 // Build base URL from resolved port (or default if not yet resolved).
@@ -133,7 +135,11 @@ api.interceptors.response.use(
   (error) => Promise.reject(error),
 );
 
-export async function initApiClient(): Promise<number> {
+export async function initApiClient(refreshPort = false): Promise<number> {
+  if (refreshPort) {
+    resolvedPort = null;
+    portPromise = null;
+  }
   return resolvePort();
 }
 
@@ -253,8 +259,15 @@ export const agentVoiceApi = {
 
 /** API client for embedding configuration. */
 export const embeddingConfigApi = {
-  get: () => api.get<EmbeddingConfig>('/embedding-config'),
-  update: (data: Partial<EmbeddingConfig>) => api.put<EmbeddingConfig>('/embedding-config', data),
+  list: () => api.get<EmbeddingConfig[]>('/embedding-configs'),
+  status: () => api.get<EmbeddingSwitchStatus>('/embedding-configs/status'),
+  create: (data: Partial<EmbeddingConfig>) => api.post<EmbeddingConfig>('/embedding-configs', data),
+  update: (id: number, data: Partial<EmbeddingConfig>) => api.put<EmbeddingConfig>(`/embedding-configs/${id}`, data),
+  updateBatchSize: (id: number, batchSize: number) => api.patch<EmbeddingConfig>(`/embedding-configs/${id}`, { batch_size: batchSize }),
+  probe: (id: number) => api.post<EmbeddingConfig>(`/embedding-configs/${id}/probe`),
+  activate: (id: number) => api.post(`/embedding-configs/${id}/activate`),
+  delete: (id: number) => api.delete(`/embedding-configs/${id}`),
+  control: (task: number, action: 'retry' | 'cancel') => api.post(`/embedding-switch/${task}/${action}`),
 };
 
 /** API client for agent CRUD operations. */

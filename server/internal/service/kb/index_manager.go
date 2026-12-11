@@ -6,16 +6,20 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"sort"
 	"sync"
 
 	"qingqiu-world-server/internal/database"
 	applogger "qingqiu-world-server/internal/logger"
 	"qingqiu-world-server/internal/model"
+	"qingqiu-world-server/internal/service/embedding"
+	"qingqiu-world-server/internal/service/kb/paths"
 	"qingqiu-world-server/internal/service/vectorutils"
 	"qingqiu-world-server/pkg/hnsw"
 
 	_ "github.com/glebarez/go-sqlite/compat"
+	"gorm.io/gorm"
 )
 
 // pendingVector holds a vector awaiting insertion into the HNSW graph
@@ -31,6 +35,9 @@ type pendingVector struct {
 //
 // The database connection is obtained from the database package directly.
 type indexManager struct {
+	configID      int64
+	closing       bool
+	builders      sync.WaitGroup
 	mu            sync.RWMutex
 	graph         *hnsw.SavedGraph[uint64]
 	indexType     model.KnowledgeBaseIndexType
@@ -64,17 +71,17 @@ func (m *indexManager) Load() error {
 		return nil
 	}
 
-	var err error
-	m.vectorsDB, err = sql.Open("sqlite3", m.vectorsDBPath)
+	store, err := openExistingVectors(m.vectorsDBPath, m.configID)
 	if err != nil {
 		return fmt.Errorf("failed to open vectors db: %w", err)
 	}
+	m.vectorsDB = store.db
 
 	if m.indexType == model.KnowledgeBaseIndexTypeHNSW {
 		if err := m.loadHNSWGraph(); err != nil {
 			applogger.Error("Failed to load HNSW graph, falling back to flat", "kb_id", m.kbID, "error", err)
 			m.indexType = model.KnowledgeBaseIndexTypeFlat
-			if result := database.DB.Model(&model.KnowledgeBase{}).Where("id = ? AND index_type = ?", m.kbID, model.KnowledgeBaseIndexTypeHNSW).Update("index_type", model.KnowledgeBaseIndexTypeFlat); result.Error != nil {
+			if result := m.indexStateQuery().Where("index_file_path = ? AND index_type = ?", m.graphLocation(), model.KnowledgeBaseIndexTypeHNSW).Update("index_type", model.KnowledgeBaseIndexTypeFlat); result.Error != nil {
 				applogger.Error("failed to persist HNSW fallback to flat", "kb_id", m.kbID, "error", result.Error)
 			}
 		}
@@ -86,6 +93,10 @@ func (m *indexManager) Load() error {
 
 // Close releases all resources held by the index manager.
 func (m *indexManager) Close() {
+	m.mu.Lock()
+	m.closing = true
+	m.mu.Unlock()
+	m.builders.Wait()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.vectorsDB != nil {
@@ -99,7 +110,7 @@ func (m *indexManager) Close() {
 // GetVector retrieves the embedding for a chunk from the vectors database.
 func (m *indexManager) GetVector(chunkID int64) ([]float32, error) {
 	var blob []byte
-	err := m.vectorsDB.QueryRow("SELECT embedding FROM vectors WHERE chunk_id = ?", chunkID).Scan(&blob)
+	err := m.vectorsDB.QueryRow("SELECT embedding FROM vectors WHERE chunk_id = ? AND embedding_config_id=?", chunkID, m.configID).Scan(&blob)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -116,14 +127,14 @@ func (m *indexManager) Add(chunkID uint64, embedding []float32) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if !m.loaded {
+	if !m.loaded || m.closing {
 		return fmt.Errorf("index manager not loaded")
 	}
 
 	blob := vectorutils.Float32SliceToBlob(embedding)
 	_, err := m.vectorsDB.Exec(
-		"INSERT OR REPLACE INTO vectors (chunk_id, embedding) VALUES (?, ?)",
-		chunkID, blob,
+		"INSERT OR REPLACE INTO vectors (embedding_config_id, chunk_id, embedding) VALUES (?, ?, ?)",
+		m.configID, chunkID, blob,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to insert vector: %w", err)
@@ -139,7 +150,7 @@ func (m *indexManager) AddToIndex(chunkID uint64, embedding []float32) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if !m.loaded {
+	if !m.loaded || m.closing {
 		return fmt.Errorf("index manager not loaded")
 	}
 
@@ -168,15 +179,16 @@ func (m *indexManager) addToMemoryIndex(chunkID uint64, embedding []float32) {
 // checkFlatToHNSW checks if vector count exceeds threshold and triggers HNSW switch.
 func (m *indexManager) checkFlatToHNSW() {
 	var count int
-	m.vectorsDB.QueryRow("SELECT COUNT(*) FROM vectors").Scan(&count)
+	m.vectorsDB.QueryRow("SELECT COUNT(*) FROM vectors WHERE embedding_config_id=?", m.configID).Scan(&count)
 
 	if count >= m.threshold {
-		result := database.DB.Model(&model.KnowledgeBase{}).
-			Where("id = ? AND index_type = ?", m.kbID, model.KnowledgeBaseIndexTypeFlat).
-			Update("index_type", model.KnowledgeBaseIndexTypeSwitching)
+		location := m.graphLocation()
+		query := m.indexStateQuery().Where("(index_file_path <> ? OR index_type = ?)", location, model.KnowledgeBaseIndexTypeFlat)
+		result := query.Updates(map[string]any{"index_type": model.KnowledgeBaseIndexTypeSwitching, "index_file_path": location})
 		if result.RowsAffected == 1 {
 			m.indexType = model.KnowledgeBaseIndexTypeSwitching
-			go m.buildHNSWIndex()
+			m.builders.Add(1)
+			go func() { defer m.builders.Done(); m.buildHNSWIndex() }()
 		}
 	}
 }
@@ -227,16 +239,7 @@ func (m *indexManager) buildHNSWIndex() {
 		return
 	}
 
-	sg, err := hnsw.LoadSavedGraph[uint64](m.indexPath)
-	if err != nil || sg == nil {
-		sg = &hnsw.SavedGraph[uint64]{
-			Graph: hnsw.NewGraph[uint64](),
-			Path:  m.indexPath,
-		}
-	}
-	if sg.Graph == nil {
-		sg.Graph = hnsw.NewGraph[uint64]()
-	}
+	sg := &hnsw.SavedGraph[uint64]{Graph: hnsw.NewGraph[uint64](), Path: m.indexPath}
 
 	addedChunkIDs := make(map[uint64]bool)
 
@@ -263,53 +266,49 @@ func (m *indexManager) buildHNSWIndex() {
 		}
 	}
 
-	m.mu.Lock()
-	pending := m.pendingAdds
-	m.pendingAdds = nil
-	m.mu.Unlock()
-
-	applogger.Info("HNSW build: processing pending vectors", "kb_id", m.kbID, "pending_count", len(pending))
-
-	addedFromPending := 0
-	for i, pv := range pending {
-		if addedChunkIDs[pv.ChunkID] {
-			continue
+	// Writes that land while the graph is being saved remain queued. Keep
+	// serving Flat until all of them have reached the saved candidate.
+	for {
+		m.mu.Lock()
+		pending := m.pendingAdds
+		m.pendingAdds = nil
+		closing := m.closing
+		m.mu.Unlock()
+		if closing {
+			return
 		}
-		if !isValidEmbedding(pv.Embedding) {
-			applogger.Error("HNSW build: invalid pending embedding",
-				"kb_id", m.kbID, "index", i, "total_pending", len(pending),
-				"chunk_id", pv.ChunkID, "embedding_len", len(pv.Embedding))
+
+		for _, entry := range pending {
+			if old, exists := sg.Lookup(entry.ChunkID); exists && slices.Equal(old, entry.Embedding) {
+				continue
+			}
+			if err := safeAddToGraph(sg, entry.ChunkID, entry.Embedding); err != nil {
+				applogger.Error("Failed to include a pending KB vector", "kb_id", m.kbID, "chunk_id", entry.ChunkID, "error", err)
+				m.casIndexType(model.KnowledgeBaseIndexTypeSwitching, model.KnowledgeBaseIndexTypeFlat)
+				return
+			}
+			addedChunkIDs[entry.ChunkID] = true
+		}
+		if err := saveGraph(sg); err != nil {
+			applogger.Error("Failed to save HNSW graph", "kb_id", m.kbID, "error", err)
 			m.casIndexType(model.KnowledgeBaseIndexTypeSwitching, model.KnowledgeBaseIndexTypeFlat)
 			return
 		}
-		if err := safeAddToGraph(sg, pv.ChunkID, pv.Embedding); err != nil {
-			sample := sampleEmbedding(pv.Embedding)
-			applogger.Error("HNSW build: failed to add pending node",
-				"kb_id", m.kbID, "index", i, "total_pending", len(pending),
-				"chunk_id", pv.ChunkID, "embedding_len", len(pv.Embedding),
-				"sample", sample, "error", err)
-			m.casIndexType(model.KnowledgeBaseIndexTypeSwitching, model.KnowledgeBaseIndexTypeFlat)
+		m.mu.Lock()
+		if m.closing {
+			m.mu.Unlock()
 			return
 		}
-		addedChunkIDs[pv.ChunkID] = true
-		addedFromPending++
-	}
-	applogger.Info("HNSW build: graph built, saving", "kb_id", m.kbID,
-		"entries", len(entries), "pending_total", len(pending), "pending_added", addedFromPending)
-
-	if err := saveGraph(sg); err != nil {
-		applogger.Error("Failed to save HNSW graph", "kb_id", m.kbID, "error", err)
-		m.casIndexType(model.KnowledgeBaseIndexTypeSwitching, model.KnowledgeBaseIndexTypeFlat)
-		return
+		if len(m.pendingAdds) == 0 {
+			m.graph = sg
+			m.indexType = model.KnowledgeBaseIndexTypeHNSW
+			m.mu.Unlock()
+			break
+		}
+		m.mu.Unlock()
 	}
 
-	m.mu.Lock()
-	m.graph = sg
-	m.indexType = model.KnowledgeBaseIndexTypeHNSW
-	m.mu.Unlock()
-
-	if err := database.DB.Model(&model.KnowledgeBase{}).
-		Where("id = ? AND index_type = ?", m.kbID, model.KnowledgeBaseIndexTypeSwitching).
+	if err := m.indexStateQuery().Where("index_file_path = ? AND index_type = ?", m.graphLocation(), model.KnowledgeBaseIndexTypeSwitching).
 		Update("index_type", model.KnowledgeBaseIndexTypeHNSW).Error; err != nil {
 		applogger.Error("failed to update KB index type after HNSW build", "kb_id", m.kbID, "error", err)
 	}
@@ -323,7 +322,7 @@ func (m *indexManager) Search(query []float32, topK int) ([]searchCandidate, err
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	if !m.loaded {
+	if !m.loaded || m.closing {
 		return nil, fmt.Errorf("index manager not loaded")
 	}
 
@@ -341,6 +340,9 @@ func (m *indexManager) searchHNSW(query []float32, topK int) ([]searchCandidate,
 	if m.graph == nil {
 		return m.searchFlat(query, topK)
 	}
+	if dims := m.graph.Dims(); dims != 0 && dims != len(query) {
+		return m.searchFlat(query, topK)
+	}
 
 	neighbors := m.graph.Search(query, topK)
 	if len(neighbors) == 0 {
@@ -351,13 +353,16 @@ func (m *indexManager) searchHNSW(query []float32, topK int) ([]searchCandidate,
 	for _, n := range neighbors {
 		var blob []byte
 		err := m.vectorsDB.QueryRow(
-			"SELECT embedding FROM vectors WHERE chunk_id = ?", n.Key,
+			"SELECT embedding FROM vectors WHERE chunk_id = ? AND embedding_config_id=?", n.Key, m.configID,
 		).Scan(&blob)
 		if err != nil {
 			applogger.Error("failed to scan vector embedding in index manager", "chunk_id", n.Key, "error", err)
 			continue
 		}
 		vec := vectorutils.BlobToFloat32Slice(blob)
+		if len(vec) != len(query) {
+			continue
+		}
 		results = append(results, searchCandidate{
 			ChunkID: n.Key,
 			Score:   vectorutils.CosineSimilarity(query, vec),
@@ -380,8 +385,14 @@ func (m *indexManager) searchFlat(query []float32, topK int) ([]searchCandidate,
 
 	scores := make([]scored, 0, len(entries))
 	for _, e := range entries {
+		if len(e.Embedding) != len(query) {
+			continue
+		}
 		sim := vectorutils.CosineSimilarity(query, e.Embedding)
 		scores = append(scores, scored{chunkID: uint64(e.ChunkID), score: sim})
+	}
+	if len(entries) != 0 && len(scores) == 0 {
+		return nil, fmt.Errorf("no KB vectors match the query dimension %d", len(query))
 	}
 
 	sort.Slice(scores, func(i, j int) bool {
@@ -403,7 +414,7 @@ func (m *indexManager) searchFlat(query []float32, topK int) ([]searchCandidate,
 }
 
 func (m *indexManager) loadAllVectors() ([]vectorEntry, error) {
-	rows, err := m.vectorsDB.Query("SELECT chunk_id, embedding FROM vectors")
+	rows, err := m.vectorsDB.Query("SELECT chunk_id, embedding FROM vectors WHERE embedding_config_id=?", m.configID)
 	if err != nil {
 		return nil, err
 	}
@@ -425,17 +436,47 @@ func (m *indexManager) loadAllVectors() ([]vectorEntry, error) {
 }
 
 func (m *indexManager) loadHNSWGraph() error {
-	sg, err := hnsw.LoadSavedGraph[uint64](m.indexPath)
+	file, err := os.Open(m.indexPath)
 	if err != nil {
 		return err
 	}
-	m.graph = sg
+	defer file.Close()
+	graph := hnsw.NewGraph[uint64]()
+	if err = graph.Import(bufio.NewReader(file)); err != nil {
+		return err
+	}
+	// Incremental updates may not have been written to the saved graph before
+	// restart. Keep using the authoritative vectors if the saved graph is stale.
+	rows, err := m.vectorsDB.Query("SELECT chunk_id,embedding FROM vectors WHERE embedding_config_id=?", m.configID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var id uint64
+		var stored []byte
+		if err = rows.Scan(&id, &stored); err != nil {
+			return err
+		}
+		vector, ok := graph.Lookup(id)
+		if !ok || !slices.Equal(vector, vectorutils.BlobToFloat32Slice(stored)) {
+			return fmt.Errorf("saved graph does not contain current chunk %d", id)
+		}
+		count++
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	if graph.Len() != count {
+		return fmt.Errorf("saved graph has %d nodes for %d vectors", graph.Len(), count)
+	}
+	m.graph = &hnsw.SavedGraph[uint64]{Graph: graph, Path: m.indexPath}
 	return nil
 }
 
 func (m *indexManager) casIndexType(from, to model.KnowledgeBaseIndexType) bool {
-	result := database.DB.Model(&model.KnowledgeBase{}).
-		Where("id = ? AND index_type = ?", m.kbID, from).
+	result := m.indexStateQuery().Where("index_file_path = ? AND index_type = ?", m.graphLocation(), from).
 		Update("index_type", to)
 	if result.RowsAffected == 1 {
 		m.mu.Lock()
@@ -444,6 +485,10 @@ func (m *indexManager) casIndexType(from, to model.KnowledgeBaseIndexType) bool 
 		return true
 	}
 	return false
+}
+
+func (m *indexManager) graphLocation() string {
+	return paths.Graph(m.kbID, m.configID)
 }
 
 // isValidEmbedding checks if an embedding vector is valid for HNSW insertion.
@@ -517,6 +562,9 @@ func safeAddToGraph(sg *hnsw.SavedGraph[uint64], chunkID uint64, embedding []flo
 			err = fmt.Errorf("panic adding chunk %d: %v", chunkID, r)
 		}
 	}()
+	if _, exists := sg.Lookup(chunkID); exists {
+		sg.Delete(chunkID)
+	}
 	sg.Add(hnsw.MakeNode(chunkID, embedding))
 	return nil
 }
@@ -558,4 +606,13 @@ func saveGraph(sg *hnsw.SavedGraph[uint64]) error {
 		return fmt.Errorf("rename: %w", err)
 	}
 	return nil
+}
+
+// indexStateQuery prevents a retiring manager from changing the active configuration's mode.
+func (m *indexManager) indexStateQuery() *gorm.DB {
+	db := database.DB.Model(&model.KnowledgeBase{}).Where("id=?", m.kbID)
+	if m.configID != 0 || embedding.Managed() {
+		db = db.Where("EXISTS (SELECT 1 FROM embedding_settings WHERE id=1 AND active_config_id=?)", m.configID)
+	}
+	return db
 }

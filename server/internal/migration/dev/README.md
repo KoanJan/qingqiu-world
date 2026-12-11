@@ -243,8 +243,12 @@ surviving `pending_revision`.
 (`baseline` or `checkpoint`), `release`, `release_tag`, `release_commit`,
 `source_baseline`, `database_version`, `data_roots`, the `chain` for
 checkpoints, a SHA-256 `digest` over the whole `data/` tree, an `id` derived from
-the manifest content, and `status: complete`. Loading revalidates all of it; a
-single changed byte invalidates the copy instead of being trusted.
+the manifest content, and `status: complete`. A changed database byte or
+business file invalidates the copy. Read-only SQLite inspection can leave an
+empty WAL and its shared-memory file. Validation can exclude those sidecars
+if the rest of the tree exactly matches the recorded digest. Replays omit
+the sidecars from the staged copy and leave the source files in place. A
+nonempty WAL remains subject to the full digest.
 
 ## Checkpoints
 

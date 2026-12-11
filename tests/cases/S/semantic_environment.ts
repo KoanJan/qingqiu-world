@@ -38,8 +38,8 @@ export async function prepareSemanticServer(root: string, record: RunRecord,
   }, SERVER_START_TIMEOUT_MS);
 }
 
-/** Install provider settings and restart because embedding services read them at startup. */
-export async function configureAndRestartSemanticServer(server: IsolatedServer,
+/** Install provider settings and wait for the embedding activation to publish. */
+export async function configureSemanticServer(server: IsolatedServer,
   record: RunRecord): Promise<number> {
   const { caseName } = record;
   // Create the isolated user identity that setup and evidence checks resolve.
@@ -52,13 +52,20 @@ export async function configureAndRestartSemanticServer(server: IsolatedServer,
   });
   if (!Number.isSafeInteger(llm.id) || llm.id < FIRST_VALID_ID)
     throw new SetupError("LLM configuration response did not contain a valid id");
-  await configure(server.base, "PUT", SetupRoute.EMBEDDING_CONFIG, {
+  const embedding = await configure(server.base, "POST", SetupRoute.EMBEDDING_CONFIGS, {
     name: `${caseName} test embedding`, model_id: process.env.QINGQIU_TEST_EMBEDDING_MODEL_ID,
     base_url: process.env.QINGQIU_TEST_EMBEDDING_BASE_URL, api_key: process.env.QINGQIU_TEST_EMBEDDING_API_KEY,
   });
-  // Embedding services read their configuration at startup, so the server must
-  // restart before the case can index or retrieve sources.
-  await server.stop(SEMANTIC_SERVER_STOP_TIMEOUT_MS);
-  await server.start();
+  if (!Number.isSafeInteger(embedding.id) || embedding.id < FIRST_VALID_ID)
+    throw new SetupError("Embedding configuration response did not contain a valid id");
+  await configure(server.base, "POST", SetupRoute.activateEmbedding(embedding.id), null);
+  const deadline = Date.now() + SERVER_START_TIMEOUT_MS;
+  while (true) {
+    const status = await configure(server.base, "GET", SetupRoute.EMBEDDING_STATUS, null);
+    if (status.active_config_id === embedding.id) break;
+    if (status.error_message || Date.now() >= deadline)
+      throw new SetupError(status.error_message || "Embedding activation did not finish");
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
   return llm.id as number;
 }

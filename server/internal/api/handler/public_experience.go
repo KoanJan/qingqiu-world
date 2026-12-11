@@ -45,20 +45,8 @@ func (h *Handler) GetPublicExperience(c *gin.Context) {
 func (h *Handler) DeletePublicExperience(c *gin.Context) {
 	id := getPathID(c)
 
-	entity, err := dops.Get[model.PublicExperience](id)
-	if err != nil {
-		handleNotFound(c, "Public experience", id)
-		return
-	}
-
-	// Delete the vector first (1:1 relationship, experience_id is the PK)
-	if err := dops.DeletePublicExperienceVectors(id); err != nil {
-		applogger.Error("DeletePublicExperience: failed to delete vector", "id", id, "error", err)
-	}
-
-	if err := dops.Delete[model.PublicExperience](entity.ID); err != nil {
-		applogger.Error("DeletePublicExperience: failed to delete experience", "id", id, "error", err)
-		response.InternalError(c, "Failed to delete public experience")
+	if err := dops.DeletePublicExperience(c.Request.Context(), id); err != nil {
+		embeddingError(c, err)
 		return
 	}
 

@@ -1,39 +1,58 @@
-import React from 'react';
+import type { ComponentPropsWithRef, MouseEvent, ReactNode } from 'react';
 import { EditOutlined, DeleteOutlined } from '@ant-design/icons';
+import { Tooltip } from 'antd';
+import { useTranslation } from 'react-i18next';
 
-// ---- shared card action buttons (glass style, bottom-right, hover reveal) ----
+interface CardActionButtonProps extends Omit<ComponentPropsWithRef<'button'>, 'aria-label' | 'className' | 'type'> {
+  label: string;
+  kind?: 'delete' | 'letter';
+}
+
+export function CardActionButton({ label, kind, ...props }: CardActionButtonProps) {
+  const className = kind ? `item-card-action-btn item-card-action-${kind}` : 'item-card-action-btn';
+  return <button {...props} type="button" className={className} aria-label={label} />;
+}
+
+export function ConfigProbeAction({ label, disabled, onClick }: {
+  label: string;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <Tooltip title={label} trigger={['hover', 'focus']}>
+      <CardActionButton label={label} disabled={disabled} onClick={(event) => {
+        event.stopPropagation();
+        onClick();
+      }}>↻</CardActionButton>
+    </Tooltip>
+  );
+}
 
 interface CardActionsProps {
   /** Edit button click handler. If omitted, the edit button is hidden. */
-  onEdit?: (e: React.MouseEvent) => void;
+  onEdit?: (e: MouseEvent) => void;
   /** Delete button click handler. If omitted, the delete button is hidden. */
-  onDelete?: (e: React.MouseEvent) => void;
+  onDelete?: (e: MouseEvent) => void;
+  disabled?: boolean;
   /** Optional extra action buttons rendered before edit/delete. */
-  children?: React.ReactNode;
+  children?: ReactNode;
 }
 
-/**
- * Shared glass-style action buttons for item cards.
- * Positioned absolutely at the card's bottom-right corner,
- * revealed on hover with semi-transparent background + blur.
- *
- * Used by: Agent cards, KB cards, LLM/embedding/search config cards,
- * public experience cards.
- */
-const CardActions: React.FC<CardActionsProps> = ({ onEdit, onDelete, children }) => (
-  <div className="item-card-actions">
-    {children}
-    {onEdit && (
-      <button className="item-card-action-btn" onClick={onEdit}>
-        <EditOutlined />
-      </button>
-    )}
-    {onDelete && (
-      <button className="item-card-action-btn item-card-action-delete" onClick={onDelete}>
-        <DeleteOutlined />
-      </button>
-    )}
-  </div>
-);
-
-export default CardActions;
+export default function CardActions({ onEdit, onDelete, disabled, children }: CardActionsProps) {
+  const { t } = useTranslation();
+  return (
+    <div className="item-card-actions">
+      {children}
+      {onEdit && (
+        <CardActionButton label={t('common.edit')} onClick={onEdit} disabled={disabled}>
+          <EditOutlined aria-hidden />
+        </CardActionButton>
+      )}
+      {onDelete && (
+        <CardActionButton label={t('common.delete')} kind="delete" onClick={onDelete} disabled={disabled}>
+          <DeleteOutlined aria-hidden />
+        </CardActionButton>
+      )}
+    </div>
+  );
+}

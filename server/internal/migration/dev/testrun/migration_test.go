@@ -100,6 +100,10 @@ func TestReleasedDataMigratesOnceWithoutTestTables(t *testing.T) {
 			before[i] = "alarms"
 		}
 	}
+	// Revision 5 adds these product tables, not test lifecycle metadata.
+	before = append(before, "embedding_settings", "embedding_switch_tasks", "embedding_rebuild_scans",
+		"embedding_rebuild_items", "daily_memory_vectors", "cognitive_memory_vectors", "cognitive_memory_version_vectors")
+
 	sort.Strings(before)
 	after, err := db.Migrator().GetTables()
 	sort.Strings(after)

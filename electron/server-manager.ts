@@ -12,6 +12,7 @@ import { ChildProcess, execFile, spawn } from 'child_process';
 import { promisify } from 'util';
 import { getServerExecutable, getServerCwd, getProjectRoot, isDev, SERVER_HOST, getServerPort, setServerPort, findFreePort, getDataRoot, getLogRoot, getLogLevel } from './config';
 import http from 'http';
+import { join } from 'node:path';
 import { existsSync, appendFileSync, mkdirSync } from 'fs';
 
 let serverProcess: ChildProcess | null = null;
@@ -120,7 +121,7 @@ export async function startServer(): Promise<void> {
       try {
         const logDir = getLogRoot();
         mkdirSync(logDir, { recursive: true });
-        appendFileSync(`${logDir}/server_stderr.log`, `${new Date().toISOString()} ${text}\n`);
+        appendFileSync(join(logDir, 'server_stderr.log'), `${new Date().toISOString()} ${text}\n`);
       } catch (_) {
         // Best-effort; don't break the pipe handler on filesystem errors.
       }
@@ -138,7 +139,7 @@ export async function startServer(): Promise<void> {
         try {
           const logDir = getLogRoot();
           mkdirSync(logDir, { recursive: true });
-          appendFileSync(`${logDir}/server_stderr.log`, `${new Date().toISOString()} ${exitMsg}\n`);
+          appendFileSync(join(logDir, 'server_stderr.log'), `${new Date().toISOString()} ${exitMsg}\n`);
         } catch (_) {}
       }
       serverProcess = null;

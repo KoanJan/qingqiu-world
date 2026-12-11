@@ -1,9 +1,35 @@
 package kb
 
 import (
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestBundledTokenizerWorksWithoutCache(t *testing.T) {
+	const upstreamSHA256 = "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
+	if got := fmt.Sprintf("%x", sha256.Sum256([]byte(cl100kVocabulary))); got != upstreamSHA256 {
+		t.Fatalf("bundled cl100k_base SHA-256 = %s, want %s", got, upstreamSHA256)
+	}
+	cache := t.TempDir()
+	t.Setenv("TIKTOKEN_CACHE_DIR", cache)
+
+	splitter := newTextSplitter(500, 50, 100)
+	if err := splitter.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := []int{15339, 1917}
+	if got := splitter.tp.Encode("hello world", nil, nil); !slices.Equal(got, want) {
+		t.Fatalf("encode hello world = %v, want %v", got, want)
+	}
+	entries, err := os.ReadDir(cache)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("expected unused tokenizer cache, got %v (error %v)", entries, err)
+	}
+}
 
 // TestSplit_OnlyEmptyLines verifies that whitespace-only input returns nil.
 func TestSplit_OnlyEmptyLines(t *testing.T) {

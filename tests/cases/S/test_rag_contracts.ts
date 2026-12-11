@@ -14,8 +14,10 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { sha256 } from "../tools.ts";
 import type { Status } from "../tools.ts";
+import { DocumentStatus } from "../product_model.ts";
 import { loadScenario, Scenario as RagScenario, SUBJECT_ENTRY, validateResult, validateScenario } from "./rag_contract.ts";
 import type { ScenarioData as Scenario, SemanticResult } from "./rag_contract.ts";
+import { checkDbEvidence } from "./rag_execute_test.ts";
 
 for (const caseName of ["rag-source-order", "rag-insufficient-evidence"]) {
 const CASE_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), caseName);
@@ -138,6 +140,38 @@ function setup(t: TestContext) {
 test(caseName + ": complete, artifact-backed PASS result is accepted", (t) => {
   const fixture = setup(t);
   fixture.validate(fixture.result);
+});
+
+test(caseName + ": uploaded bytes are checked under the run's product root", (t) => {
+  const fixture = setup(t);
+  const original = path.join(fixture.dataDir, fixture.fixtureName);
+  const productRoot = path.join(fixture.dataDir, "product");
+  const stored = path.posix.join("kb", "7", "files", fixture.fixtureName);
+  const uploaded = path.join(productRoot, stored);
+  mkdirSync(path.dirname(uploaded), { recursive: true });
+
+  const document = { id: 11, knowledge_base_id: 7, status: DocumentStatus.READY, active_revision_id: 1, file_path: stored };
+  const session = { agent_id: 3, kb_id: 7, document };
+  const evidence = {
+    document: { ...document },
+    kb_access: [{ person_id: 3, kb_id: 7 }],
+    works: [{ id: 5 }],
+    interactions: [],
+    active_chunks: [{ id: 13 }],
+    kb_usage_traces: [{
+      id: 17, authorized_kb_ids_json: "[7]", returned_evidence_count: 1,
+      evidence_handles_json: '[{"kb_id":7,"document_id":11,"revision_id":1,"chunk_id":13}]',
+    }],
+  };
+  const check = () => checkDbEvidence(evidence, session, original, productRoot);
+
+  assert.deepEqual(check(), ["state: uploaded source file is missing from the product data root"]);
+  copyFileSync(original, uploaded);
+  assert.deepEqual(check(), []);
+  writeFileSync(uploaded, "different bytes");
+  assert.deepEqual(check(), ["state: uploaded source bytes differ from the versioned fixture"]);
+  evidence.document.file_path = original;
+  assert.deepEqual(check(), ["state: uploaded source path is invalid for the created KB"]);
 });
 
 test(caseName + ": timeout capture cannot be judged PASS", (t) => {

@@ -136,9 +136,9 @@ export async function httpJson(
   method: string,
   route: string,
   payload: unknown = null,
-  options: { contentType?: string | null; timeout?: number; expectedStatus?: number | null } = {},
+  options: { contentType?: string | null; timeout?: number; expectedStatus?: number | null; signal?: AbortSignal } = {},
 ): Promise<Record<string, any>> {
-  const { contentType = null, timeout = DEFAULT_HTTP_TIMEOUT_MS, expectedStatus = null } = options;
+  const { contentType = null, timeout = DEFAULT_HTTP_TIMEOUT_MS, expectedStatus = null, signal } = options;
   const headers: Record<string, string> = {};
   let body: string | Buffer | undefined;
   if (payload !== null) {
@@ -151,15 +151,17 @@ export async function httpJson(
       headers["Content-Type"] = contentType;
     }
   }
+  const requestTimeout = AbortSignal.timeout(timeout);
   let response;
   try {
     response = await fetch(base + route, {
       method,
       headers,
       body: body as BodyInit | undefined,
-      signal: AbortSignal.timeout(timeout),
+      signal: signal ? AbortSignal.any([signal, requestTimeout]) : requestTimeout,
     });
   } catch (error) {
+    signal?.throwIfAborted();
     throw new HttpTransportError(
       method + " " + route + " could not return JSON: " + errorMessage(error),
     );
@@ -178,6 +180,7 @@ export async function httpJson(
   try {
     envelope = await response.json();
   } catch (error) {
+    signal?.throwIfAborted();
     throw new HttpTransportError(
       method + " " + route + " could not return JSON: " + errorMessage(error),
     );
@@ -325,7 +328,7 @@ function runChild(
 
 /** Build the owned server binary and keep Go build state under dataDir. */
 export async function buildServer(root: string, dataDir: string) {
-  const binary = path.join(dataDir, "bin", "qingqiu-server");
+  const binary = path.join(dataDir, "bin", process.platform === "win32" ? "qingqiu-server.exe" : "qingqiu-server");
   mkdirSync(path.dirname(binary), { recursive: true });
   let code;
   try {

@@ -23,14 +23,14 @@ func runDailyCron(ctx context.Context) {
 	defer ticker.Stop()
 
 	// Run immediately on startup
-	runDailyMaintenance()
+	runDailyMaintenance(ctx)
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			runDailyMaintenance()
+			runDailyMaintenance(ctx)
 		}
 	}
 }
@@ -43,7 +43,7 @@ func runDailyCron(ctx context.Context) {
 // Returns counts for observability:
 //   - decayed: number of observations that had decay applied
 //   - errors: number of batch errors encountered
-func runDailyMaintenance() (decayed, errors int) {
+func runDailyMaintenance(ctx context.Context) (decayed, errors int) {
 	applogger.Info("Starting daily memory maintenance (importance decay)")
 
 	// Apply decay in batches to all observations with importance above a
@@ -52,9 +52,9 @@ func runDailyMaintenance() (decayed, errors int) {
 	batchSize := 2000
 	offset := 0
 
-	for {
+	for ctx.Err() == nil {
 		var ids []int64
-		if err := database.DB.Model(&model.AgentObservation{}).
+		if err := database.DB.WithContext(ctx).Model(&model.AgentObservation{}).
 			Where("importance > 1e-6").
 			Select("id").
 			Limit(batchSize).
@@ -69,7 +69,7 @@ func runDailyMaintenance() (decayed, errors int) {
 			break
 		}
 
-		result := database.DB.Model(&model.AgentObservation{}).
+		result := database.DB.WithContext(ctx).Model(&model.AgentObservation{}).
 			Where("id IN ?", ids).
 			UpdateColumn("importance", gorm.Expr("importance * ?", decayFactor))
 

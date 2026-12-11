@@ -9,8 +9,10 @@ import (
 	"testing"
 
 	"qingqiu-world-server/internal/api/response"
+	"qingqiu-world-server/internal/config"
 	"qingqiu-world-server/internal/database"
 	"qingqiu-world-server/internal/model"
+	"qingqiu-world-server/internal/service/kb/paths"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -21,6 +23,10 @@ import (
 // scoped to the KB in its URL, including its destructive path.
 func TestDocumentRouteRejectsDocumentFromOtherKB(t *testing.T) {
 	root := t.TempDir()
+	settings := config.Get()
+	previousRoot := settings.DataRoot
+	settings.DataRoot = root
+	t.Cleanup(func() { settings.DataRoot = previousRoot })
 	db, err := gorm.Open(sqlite.Open(filepath.Join(root, "documents.db")), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open test database: %v", err)
@@ -47,11 +53,15 @@ func TestDocumentRouteRejectsDocumentFromOtherKB(t *testing.T) {
 			t.Fatalf("create KB: %v", err)
 		}
 	}
-	filePath := filepath.Join(root, "second.md")
+	location := paths.Upload(second.ID, "second.md")
+	filePath := filepath.Join(root, filepath.FromSlash(location))
+	if err := os.MkdirAll(filepath.Dir(filePath), 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filePath, []byte("second KB source"), 0600); err != nil {
 		t.Fatalf("create document source: %v", err)
 	}
-	document := &model.Document{KnowledgeBaseID: second.ID, Title: "second.md", FilePath: filePath}
+	document := &model.Document{KnowledgeBaseID: second.ID, Title: "second.md", FilePath: location}
 	if err := db.Create(document).Error; err != nil {
 		t.Fatalf("create document: %v", err)
 	}
@@ -100,13 +110,25 @@ func TestDocumentRouteRejectsDocumentFromOtherKB(t *testing.T) {
 	if got := request("GET", path(second.ID)); got.Code != response.CodeSuccess || got.Data.ID != document.ID {
 		t.Fatalf("own KB GET = %+v, want document %d", got, document.ID)
 	}
+	movedRoot := t.TempDir()
+	movedFile := filepath.Join(movedRoot, filepath.FromSlash(location))
+	if err := os.MkdirAll(filepath.Dir(movedFile), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(movedFile, []byte("relocated source"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	settings.DataRoot = movedRoot
 	if got := request("DELETE", path(second.ID)); got.Code != response.CodeSuccess {
 		t.Fatalf("own KB DELETE code = %d, want success", got.Code)
 	}
 	if err := db.Model(&model.Document{}).Where("id = ?", document.ID).Count(&count).Error; err != nil || count != 0 {
 		t.Fatalf("own KB delete left document: count=%d err=%v", count, err)
 	}
-	if _, err := os.Stat(filePath); !os.IsNotExist(err) {
+	if _, err := os.Stat(movedFile); !os.IsNotExist(err) {
 		t.Fatalf("own KB delete left source file: stat err=%v", err)
+	}
+	if _, err := os.Stat(filePath); err != nil {
+		t.Fatalf("delete used the former data root: %v", err)
 	}
 }

@@ -4,13 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"qingqiu-world-server/internal/config"
 	"qingqiu-world-server/internal/database"
 	applogger "qingqiu-world-server/internal/logger"
 	"qingqiu-world-server/internal/model"
+	"qingqiu-world-server/internal/service/embedding"
 	"qingqiu-world-server/internal/service/kb/format"
 	"qingqiu-world-server/internal/service/llm"
 
@@ -18,7 +18,6 @@ import (
 )
 
 const (
-	embedBatchSize             = 10
 	canonicalParserVersion     = "local-text-v1"
 	canonicalNormalizerVersion = "normalizer-v2"
 )
@@ -28,9 +27,10 @@ const (
 //
 // The database connection is obtained from the database package directly.
 type documentProcessor struct {
-	splitter   *textSplitter
-	embService *llm.EmbeddingService
-	profile    retrievalTokenProfile
+	splitter      *textSplitter
+	embService    *llm.EmbeddingService
+	bindEmbedding func(context.Context) (context.Context, error)
+	profile       retrievalTokenProfile
 }
 
 // newDocumentProcessor creates a documentProcessor with the given embedding service.
@@ -60,7 +60,7 @@ func (dp *documentProcessor) Process(ctx context.Context, kbID int64, doc *model
 		return nil, err
 	}
 
-	rendered, err := ExtractDocument(doc.FilePath)
+	rendered, err := extractStoredDocument(*doc, sourceRenderingVersionCurrent)
 	if err != nil {
 		dp.cleanupchunks(doc.ID)
 		dp.updateStatus(doc.ID, model.DocumentStatusFailed, fmt.Sprintf("Extraction failed: %v", err))
@@ -155,6 +155,12 @@ func (dp *documentProcessor) Process(ctx context.Context, kbID int64, doc *model
 	}
 	revision.ProvenanceStatus = model.DocumentRevisionProvenanceVerified
 
+	if dp.bindEmbedding != nil {
+		ctx, err = dp.bindEmbedding(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
 	embeddings, err := dp.generateEmbeddings(ctx, chunkModels)
 	if err != nil {
 		dp.cleanupRevisionArtifacts(doc.ID, revision.ID)
@@ -163,24 +169,15 @@ func (dp *documentProcessor) Process(ctx context.Context, kbID int64, doc *model
 		return nil, err
 	}
 
-	vectorsDBPath := filepath.Join(config.Get().GetKBDir(), fmt.Sprintf("%d", kbID), "vectors.db")
-	vs, err := newVectorStore(vectorsDBPath)
-	if err != nil {
-		dp.cleanupRevisionArtifacts(doc.ID, revision.ID)
-		dp.updateStatus(doc.ID, model.DocumentStatusFailed, fmt.Sprintf("Vector store error: %v", err))
-		dp.updateRevisionStatus(revision.ID, model.DocumentRevisionStatusFailed, fmt.Sprintf("Vector store error: %v", err))
-		return nil, err
-	}
-	defer vs.Close()
-
 	entries := make([]vectorEntry, len(chunkModels))
 	for i, cm := range chunkModels {
 		entries[i] = vectorEntry{
-			ChunkID:   cm.ID,
-			Embedding: embeddings[i],
+			ChunkID:     cm.ID,
+			Fingerprint: embedding.Fingerprint(cm.SearchText),
+			Embedding:   embeddings[i],
 		}
 	}
-	if err := vs.InsertBatch(entries); err != nil {
+	if err := storeDocumentVectors(ctx, kbID, entries); err != nil {
 		dp.cleanupRevisionArtifacts(doc.ID, revision.ID)
 		dp.updateStatus(doc.ID, model.DocumentStatusFailed, fmt.Sprintf("Vector insert failed: %v", err))
 		dp.updateRevisionStatus(revision.ID, model.DocumentRevisionStatusFailed, fmt.Sprintf("Vector insert failed: %v", err))
@@ -290,27 +287,11 @@ func (dp *documentProcessor) createProcessingRevision(doc *model.Document, text,
 }
 
 func (dp *documentProcessor) generateEmbeddings(ctx context.Context, chunks []model.DocumentChunk) ([][]float32, error) {
-	var allEmbeddings [][]float32
-
-	for i := 0; i < len(chunks); i += embedBatchSize {
-		end := i + embedBatchSize
-		if end > len(chunks) {
-			end = len(chunks)
-		}
-
-		texts := make([]string, end-i)
-		for j := i; j < end; j++ {
-			texts[j-i] = chunks[j].SearchText
-		}
-
-		embeddings, err := dp.embService.Embed(ctx, texts)
-		if err != nil {
-			return nil, fmt.Errorf("embedding batch %d failed: %w", i/embedBatchSize, err)
-		}
-		allEmbeddings = append(allEmbeddings, embeddings...)
+	texts := make([]string, len(chunks))
+	for i, chunk := range chunks {
+		texts[i] = chunk.SearchText
 	}
-
-	return allEmbeddings, nil
+	return embedding.Embed(ctx, texts, dp.embService)
 }
 
 // updateRevisionStatus records a revision failure without touching the active

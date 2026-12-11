@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"gorm.io/gorm"
+	"qingqiu-world-server/internal/service/embedding"
 	"strings"
 	"sync"
 	"time"
@@ -118,7 +120,7 @@ func IngestSkill(ctx context.Context, params IngestSkillParams) (*model.Uploaded
 	)
 	publishPublicExperience(notification.PublicExperienceGenerating, exp.ID)
 
-	go processIngestion(*uploaded, exp.ID)
+	backgroundJobs.Go(func() { processIngestion(backgroundCtx, *uploaded, exp.ID) })
 	return uploaded, nil
 }
 
@@ -156,15 +158,25 @@ func RedistillPublicExperience(ctx context.Context, expID int64) error {
 		title = uploaded.Title
 	}
 
-	if err := database.DB.Model(&exp).Updates(map[string]interface{}{
-		"title":       title,
-		"description": description,
-		"when_to_use": "",
-		"guidelines":  "",
-		"pitfalls":    "",
-		"procedure":   "",
-		"status":      model.PublicExperienceStatusGenerating,
-	}).Error; err != nil {
+	ctx, release, err := embedding.Begin(context.Background())
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&exp).Updates(map[string]interface{}{
+			"title":       title,
+			"description": description,
+			"when_to_use": "",
+			"guidelines":  "",
+			"pitfalls":    "",
+			"procedure":   "",
+			"status":      model.PublicExperienceStatusGenerating,
+		}).Error; err != nil {
+			return err
+		}
+		return embedding.RecordSourceChange(tx, model.EmbeddingPublicExperience, expID, 0, true)
+	}); err != nil {
 		return fmt.Errorf("reset public experience: %w", err)
 	}
 
@@ -174,15 +186,15 @@ func RedistillPublicExperience(ctx context.Context, expID int64) error {
 	)
 	publishPublicExperience(notification.PublicExperienceGenerating, expID)
 
-	go processIngestion(uploaded, expID)
+	backgroundJobs.Go(func() { processIngestion(backgroundCtx, uploaded, expID) })
 	return nil
 }
 
 // processIngestion runs the LLM distillation and updates the pre-written
 // PublicExperience. Runs in a goroutine. Uses a runtime sync.Map lock to
 // prevent concurrent processing of the same uploaded skill.
-func processIngestion(uploaded model.UploadedSkill, expID int64) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+func processIngestion(ctx context.Context, uploaded model.UploadedSkill, expID int64) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 
 	if _, loaded := processingLocks.LoadOrStore(uploaded.ID, struct{}{}); loaded {

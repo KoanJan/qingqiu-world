@@ -44,6 +44,14 @@ func (r *Router) Publish(_ context.Context, intent notification.Intent) {
 		r.publishJinshuCreated(item)
 	case notification.PublicExperienceChanged:
 		r.publishPublicExperienceChange(item)
+	case notification.EmbeddingSwitchChanged:
+		if id, err := dops.GetCurrentUserPersonID(); err == nil {
+			r.hub.Publish(id, realtime.ClientNotification{
+				Type:       realtime.NotificationEmbeddingSwitchUpdated,
+				ResourceID: item.Status.TaskID,
+				Data:       item.Status,
+			})
+		}
 	}
 }
 
