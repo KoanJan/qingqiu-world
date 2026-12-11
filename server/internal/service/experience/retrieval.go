@@ -3,6 +3,7 @@ package experience
 import (
 	"context"
 	"fmt"
+	"qingqiu-world-server/internal/service/embedding"
 	"sort"
 
 	"qingqiu-world-server/internal/database"
@@ -22,12 +23,17 @@ type SearchResult struct {
 // filtered by minScore.
 // Returns nil, nil when the embedding service is not configured.
 func SearchExperiences(ctx context.Context, personID int64, workDescription string, topN int, minScore float64) ([]SearchResult, error) {
-	if embeddingSvc == nil {
+	if !embeddingAvailable() {
 		return nil, nil
 	}
 	panicIfNotReady()
 
-	queryVec, err := embeddingSvc.EmbedSingle(ctx, workDescription)
+	ctx, release, err := embedding.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	queryVec, err := embedding.EmbedSingle(ctx, workDescription, embeddingSvc)
 	if err != nil {
 		return nil, fmt.Errorf("embed work description: %w", err)
 	}
@@ -54,7 +60,7 @@ func SearchExperiences(ctx context.Context, personID int64, workDescription stri
 	}
 
 	var vectors []model.AgentExperienceVector
-	if err := database.DB.Where("experience_id IN ?", expIDs).Find(&vectors).Error; err != nil {
+	if err := embedding.FilterVectors(ctx, database.DB, "embedding_config_id").Where("experience_id IN ?", expIDs).Find(&vectors).Error; err != nil {
 		return nil, fmt.Errorf("load experience vectors: %w", err)
 	}
 
@@ -77,7 +83,11 @@ func SearchExperiences(ctx context.Context, personID int64, workDescription stri
 			)
 			continue
 		}
-		sim := vectorutils.CosineSimilarity(queryVec, vectorutils.BlobToFloat32Slice(v.Embedding))
+		stored := vectorutils.BlobToFloat32Slice(v.Embedding)
+		if len(stored) != len(queryVec) {
+			continue
+		}
+		sim := vectorutils.CosineSimilarity(queryVec, stored)
 		if sim >= minScore {
 			entries = append(entries, scoreEntry{
 				result: SearchResult{Experience: exp, Score: sim},

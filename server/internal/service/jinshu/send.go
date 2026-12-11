@@ -6,9 +6,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"qingqiu-world-server/internal/service/embedding"
 	"sort"
 	"strconv"
-	"strings"
 
 	"gorm.io/gorm"
 
@@ -67,7 +67,7 @@ func Send(p SendParams) (*model.Jinshu, error) {
 	// Validate files up front so a bad path cannot leave a half-written record.
 	relPaths := make([]string, 0, len(p.Files))
 	for relPath, src := range p.Files {
-		if relPath == "" || filepath.IsAbs(relPath) || relPath == ".." || strings.HasPrefix(relPath, "../") {
+		if !filepath.IsLocal(relPath) || filepath.Clean(relPath) == "." {
 			return nil, fmt.Errorf("invalid relative path %q", relPath)
 		}
 		if _, err := os.Stat(src); err != nil {
@@ -133,7 +133,12 @@ func notify(record *model.Jinshu, files []string) error {
 	}
 	var eventID int64
 	var recipients []int64
-	err := database.DB.Transaction(func(tx *gorm.DB) error {
+	ctx, release, err := embedding.Begin(context.Background())
+	if err != nil {
+		return err
+	}
+	defer release()
+	err = database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var person, sender model.Person
 		if err := tx.First(&person, record.ToPersonID).Error; err != nil {
 			return err

@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"fmt"
+	"qingqiu-world-server/internal/service/embedding"
 	"sort"
 	"time"
 
@@ -72,6 +73,11 @@ func SelectCognitiveUpdateCandidates(ctx context.Context, personID int64, daySta
 	if minSimilarity < 0 || minSimilarity > 1 {
 		return nil, "", fmt.Errorf("cognitive route minimum similarity must be within 0–1")
 	}
+	ctx, release, err := embedding.Begin(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	defer release()
 	coverage := "Candidates are ordered by the strongest single dated account, not an average, and similarity never decides whether two concerns are identical."
 	memories, coverage, err := loadCognitiveRouteMemories(ctx, personID, dayStart, coverage)
 	if err != nil {
@@ -216,6 +222,9 @@ func loadCognitiveRouteMemories(ctx context.Context, personID int64, dayStart ti
 		}
 		processWatermark[row.MemoryID] = updatedAt
 	}
+	if err := loadCognitiveVectors(ctx, records, false); err != nil {
+		return nil, coverage, err
+	}
 	result := make([]cognitiveRouteMemory, 0, len(records))
 	for _, record := range records {
 		if attemptedToday[record.ID] {
@@ -252,6 +261,9 @@ func loadCognitiveRouteDailies(ctx context.Context, personID int64, memories []c
 		rows = rows[:cognitiveRouteDailyWindow]
 		coverage += fmt.Sprintf(" Only the %d most recently generated dated accounts were ranked.", cognitiveRouteDailyWindow)
 		applogger.Warn("cognitive route daily window reached", "person_id", personID, "window", cognitiveRouteDailyWindow)
+	}
+	if err := loadDailyVectors(ctx, rows); err != nil {
+		return nil, coverage, err
 	}
 	result := make([]cognitiveRouteDaily, 0, len(rows))
 	missing := 0

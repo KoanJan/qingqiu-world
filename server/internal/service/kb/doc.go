@@ -1,8 +1,8 @@
 // Package kb provides knowledge base management, document processing,
 // evidence-grounded retrieval, and workload-driven semantic expansion.
 //
-// This is a package-level singleton service. Call Init(embDim, flatThreshold) once at
-// startup, then RecoverProcessingDocuments() to handle interrupted pipelines. Public
+// This is a package-level singleton service. Call Start once at startup to
+// recover interrupted pipelines before serving requests. Public
 // functions (SearchKB, SearchMultiKB, SubmitDocument, etc.) can be called directly.
 //
 // # Workload-driven Semantic RAG
@@ -69,7 +69,7 @@
 //  3. Create revision: writes DocumentRevision and canonical rendition metadata.
 //  4. Store chunks: writes DocumentChunk records to the main DB.
 //  5. Store content nodes: writes ContentNode and DocumentChunkNode mappings.
-//  6. Embed: batch-embeds chunks (batch size 10) via the configured embedding service.
+//  6. Embed: generates chunk vectors in batches sized by the serving embedding configuration.
 //  7. Store vectors: inserts vectors into the KB's vectors.db via vectorStore.
 //
 // Steps 1–7 are executed by documentProcessor.Process (document_processor.go).
@@ -89,7 +89,7 @@
 //     merged into the final graph before activation.
 //   - Switching state (indexTypeSwitching): KB is temporarily in a transition
 //     state. Searches fall back to flat. On startup, any KB stuck in switching
-//     is reset to flat (RecoverProcessingDocuments).
+//     is reset to flat before the service starts workers.
 //   - Graph persistence: the HNSW graph is serialized to index.bin via atomic
 //     rename (write to .tmp → rename).
 //
@@ -332,7 +332,7 @@
 // The workload runtime remains responsible for deciding whether another scan
 // or a final answer is appropriate.
 //
-// # Startup recovery (RecoverProcessingDocuments)
+// # Startup recovery
 //
 //   - Documents with status=pending are validated and re-enqueued without
 //     changing their visible state.
@@ -355,6 +355,6 @@
 //
 // # Shutdown
 //
-// Shutdown() closes all worker channels, letting goroutines exit when channels
-// close, then closes all index managers (releasing vectors.db connections and HNSW graphs).
+// Shutdown cancels and joins workers before closing their indexes. Pending
+// documents remain in the database for recovery at the next startup.
 package kb

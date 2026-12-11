@@ -1,95 +1,109 @@
 // Package kb provides knowledge base management services including document
 // processing, vector storage, and retrieval-augmented generation (RAG).
 //
-// This package is designed as a package-level service: call Init() once at
+// This package is designed as a package-level service: call Start once at
 // startup, then use package-level functions (SearchKB, SearchMultiKB, etc.)
 // directly. No struct instances need to be created or passed around.
 package kb
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
-	"time"
 
 	"qingqiu-world-server/internal/config"
 	"qingqiu-world-server/internal/database"
-	"qingqiu-world-server/internal/dops"
 	applogger "qingqiu-world-server/internal/logger"
 	"qingqiu-world-server/internal/model"
 	"qingqiu-world-server/internal/schema"
-	"qingqiu-world-server/internal/service/llm"
+	"qingqiu-world-server/internal/service/embedding"
+	"qingqiu-world-server/internal/service/kb/paths"
 
-	_ "github.com/glebarez/go-sqlite/compat"
 	"gorm.io/gorm"
 )
 
 const (
-	// DefaultEmbeddingDim is the default embedding vector dimension (e.g., text-embedding-3-large).
-	DefaultEmbeddingDim = 1536
-
 	// DefaultSearchTopK is the default number of top results returned by KB search.
 	DefaultSearchTopK = 5
 )
 
 var (
-	managers      map[int64]*indexManager
+	managers      map[indexKey]*indexManager
 	managersMu    sync.RWMutex
 	workerCh      map[int64]chan int64
 	workerChMu    sync.Mutex
-	embeddingDim  int
+	workers       *backgroundWorkers
+	lifecycleMu   sync.Mutex
 	flatThreshold int
 )
 
-const recoveryEnqueueRetryDelay = 50 * time.Millisecond
-
-// Init initializes the kb package with embedding parameters.
-// Must be called once at application startup before any other kb functions.
-// The database connection is obtained from the database package directly.
-func Init(embDim, flatThresh int) {
-	managers = make(map[int64]*indexManager)
-	workerCh = make(map[int64]chan int64)
-	embeddingDim = embDim
-	flatThreshold = flatThresh
-	recoverEmbeddingGenerations()
+type backgroundWorkers struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	ready  bool
+	done   sync.WaitGroup
 }
 
-// RecoverProcessingDocuments restores safe serving state after an interrupted
-// process. Pending uploads are re-enqueued without changing their state;
-// interrupted processing is marked failed so a later upload can create a new
-// revision; ready documents without an active revision are verified before
-// activation or made explicitly unavailable. It also recovers KBs stuck in an
-// interrupted HNSW switch.
-func RecoverProcessingDocuments() {
-	result := database.DB.Model(&model.Document{}).
+// Start restores persisted KB state before any new indexing work is admitted.
+// The caller restores the serving embedding configuration before starting KB.
+func Start(ctx context.Context, flatThresh int) error {
+	lifecycleMu.Lock()
+	defer lifecycleMu.Unlock()
+	if workers != nil {
+		return fmt.Errorf("knowledge base service is already started")
+	}
+	workerCtx, cancel := context.WithCancel(ctx)
+	current := &backgroundWorkers{ctx: workerCtx, cancel: cancel}
+	workerChMu.Lock()
+	workers = current
+	workerCh = make(map[int64]chan int64)
+	workerChMu.Unlock()
+	managersMu.Lock()
+	managers = make(map[indexKey]*indexManager)
+	flatThreshold = flatThresh
+	managersMu.Unlock()
+
+	db := database.DB.WithContext(ctx)
+	// At this point every Switching row belongs to a previous process.
+	result := db.Model(&model.KnowledgeBase{}).Where("index_type = ?", model.KnowledgeBaseIndexTypeSwitching).
+		Update("index_type", model.KnowledgeBaseIndexTypeFlat)
+	if result.Error != nil {
+		shutdownKB()
+		return fmt.Errorf("reset interrupted KB index builds: %w", result.Error)
+	}
+	if result.RowsAffected > 0 {
+		applogger.Info("Recovered interrupted KB index builds", "count", result.RowsAffected)
+	}
+	result = db.Model(&model.Document{}).
 		Where("status = ?", model.DocumentStatusProcessing).
 		Update("status", model.DocumentStatusFailed)
+	if result.Error != nil {
+		shutdownKB()
+		return fmt.Errorf("recover interrupted KB documents: %w", result.Error)
+	}
 	if result.RowsAffected > 0 {
 		applogger.Info("Recovered processing documents", "count", result.RowsAffected)
 	}
-	recoverPendingDocuments()
 	recoverReadyInactiveDocuments()
-
-	var switchingKBs []model.KnowledgeBase
-	if err := database.DB.Where("index_type = ?", model.KnowledgeBaseIndexTypeSwitching).Find(&switchingKBs).Error; err != nil {
-		applogger.Error("failed to load switching KBs for recovery", "error", err)
-		return
+	backfillContentNodeLocators()
+	if err := ctx.Err(); err != nil {
+		shutdownKB()
+		return err
 	}
-	for _, kb := range switchingKBs {
-		applogger.Info("Recovering switching KB, resetting to flat", "kb_id", kb.ID)
-		if err := database.DB.Model(&kb).Update("index_type", model.KnowledgeBaseIndexTypeFlat).Error; err != nil {
-			applogger.Error("failed to reset KB index type to flat", "kb_id", kb.ID, "error", err)
-		}
-	}
+	workerChMu.Lock()
+	current.ready = true
+	current.done.Go(func() { runRelationMaintenance(current.ctx) })
+	workerChMu.Unlock()
+	recoverPendingDocuments()
+	return nil
 }
 
 // recoverPendingDocuments re-enqueues only durable local uploads that were
 // accepted before the previous process stopped. A background producer is used
 // only at startup so a full per-KB worker channel cannot strand later pending
-// documents; it exits when Shutdown removes the channel map.
+// documents; it exits when the KB worker context is canceled.
 func recoverPendingDocuments() {
 	var documents []model.Document
 	if err := database.DB.Where("status = ?", model.DocumentStatusPending).
@@ -108,7 +122,11 @@ func recoverPendingDocuments() {
 			applogger.Warn("pending document has unsupported source kind", "kb_id", document.KnowledgeBaseID, "doc_id", document.ID, "source_kind", document.SourceKind)
 			continue
 		}
-		if _, err := os.Stat(document.FilePath); err != nil {
+		path, err := ResolveDocumentSource(document)
+		if err == nil {
+			_, err = os.Stat(path)
+		}
+		if err != nil {
 			markDocumentFailed(document.ID, fmt.Sprintf("Local upload is unavailable during startup recovery: %v", err))
 			applogger.Warn("pending local upload cannot be re-enqueued", "kb_id", document.KnowledgeBaseID, "doc_id", document.ID, "path", document.FilePath, "error", err)
 			continue
@@ -124,33 +142,25 @@ func recoverPendingDocuments() {
 	applogger.Info("Queued pending documents for startup recovery", "document_count", queuedCount, "knowledge_base_count", len(byKB))
 }
 
-// queueRecoveredDocuments waits for per-KB queue capacity without blocking
-// startup. It holds workerChMu while sending, which makes its send mutually
-// exclusive with Shutdown closing the channel.
+// queueRecoveredDocuments waits for per-KB queue capacity without blocking startup.
 func queueRecoveredDocuments(kbID int64, documentIDs []int64) {
-	go func() {
+	workerChMu.Lock()
+	defer workerChMu.Unlock()
+	if workers == nil || !workers.ready || workers.ctx.Err() != nil {
+		return
+	}
+	channel := getWorkerChannelLocked(kbID)
+	ctx := workers.ctx
+	workers.done.Go(func() {
 		for _, documentID := range documentIDs {
-			for {
-				workerChMu.Lock()
-				channel, exists := workerCh[kbID]
-				if !exists {
-					workerChMu.Unlock()
-					applogger.Info("stopped pending document recovery during shutdown", "kb_id", kbID, "doc_id", documentID)
-					return
-				}
-				select {
-				case channel <- documentID:
-					workerChMu.Unlock()
-					applogger.Debug("re-enqueued pending document", "kb_id", kbID, "doc_id", documentID)
-					goto queued
-				default:
-					workerChMu.Unlock()
-					time.Sleep(recoveryEnqueueRetryDelay)
-				}
+			select {
+			case <-ctx.Done():
+				return
+			case channel <- documentID:
+				applogger.Debug("re-enqueued pending document", "kb_id", kbID, "doc_id", documentID)
 			}
-		queued:
 		}
-	}()
+	})
 }
 
 // recoverReadyInactiveDocuments restores only a revision whose persisted
@@ -180,6 +190,11 @@ func recoverReadyInactiveDocuments() {
 // becomes visible. It deliberately checks the persisted vector rows rather
 // than assuming a non-zero vector marker proves the vector database survived.
 func activateVerifiedReadyRevision(document model.Document) error {
+	ctx, release, err := embedding.Begin(context.Background())
+	if err != nil {
+		return err
+	}
+	defer release()
 	var revision model.DocumentRevision
 	if err := database.DB.Where("document_id = ? AND status = ? AND provenance_status = ?", document.ID, model.DocumentRevisionStatusReady, model.DocumentRevisionProvenanceVerified).
 		Order("id DESC").First(&revision).Error; err != nil {
@@ -193,7 +208,7 @@ func activateVerifiedReadyRevision(document model.Document) error {
 	if len(chunks) == 0 {
 		return fmt.Errorf("verified revision %d has no active chunks", revision.ID)
 	}
-	manager, err := getOrCreateIndexManager(document.KnowledgeBaseID)
+	manager, err := getOrCreateIndexManager(ctx, document.KnowledgeBaseID)
 	if err != nil {
 		return fmt.Errorf("load vector index: %w", err)
 	}
@@ -218,7 +233,7 @@ func activateVerifiedReadyRevision(document model.Document) error {
 		if result.RowsAffected != 1 {
 			return fmt.Errorf("document visibility changed during recovery")
 		}
-		return nil
+		return RecordDocumentVectorChanges(tx, document.ID, revision.ID)
 	}); err != nil {
 		return fmt.Errorf("activate verified revision: %w", err)
 	}
@@ -256,7 +271,7 @@ func CreateKnowledgeBase(kb *model.KnowledgeBase) error {
 		if err := createVectorsDB(filepath.Join(kbDir, "vectors.db")); err != nil {
 			return fmt.Errorf("failed to create vectors database: %w", err)
 		}
-		kb.IndexFilePath = filepath.Join(kbDir, "index.bin")
+		kb.IndexFilePath = paths.Graph(kb.ID, 0)
 		if err := tx.Model(kb).Update("index_file_path", kb.IndexFilePath).Error; err != nil {
 			return fmt.Errorf("failed to update index file path: %w", err)
 		}
@@ -272,9 +287,16 @@ func CreateKnowledgeBase(kb *model.KnowledgeBase) error {
 
 // getOrCreateIndexManager returns the indexManager for a knowledge base,
 // loading it lazily on first access.
-func getOrCreateIndexManager(kbID int64) (*indexManager, error) {
+func getOrCreateIndexManager(ctx context.Context, kbID int64) (*indexManager, error) {
+	storageLifecycle.Lock()
+	defer storageLifecycle.Unlock()
+	return indexFor(kbID, embedding.ConfigID(ctx))
+}
+
+func indexFor(kbID, configID int64) (*indexManager, error) {
+	key := indexKey{kbID, configID}
 	managersMu.RLock()
-	m, ok := managers[kbID]
+	m, ok := managers[key]
 	managersMu.RUnlock()
 	if ok {
 		return m, nil
@@ -283,7 +305,7 @@ func getOrCreateIndexManager(kbID int64) (*indexManager, error) {
 	managersMu.Lock()
 	defer managersMu.Unlock()
 
-	if m, ok = managers[kbID]; ok {
+	if m, ok = managers[key]; ok {
 		return m, nil
 	}
 
@@ -292,22 +314,38 @@ func getOrCreateIndexManager(kbID int64) (*indexManager, error) {
 		return nil, fmt.Errorf("knowledge base not found: %w", err)
 	}
 
-	vectorsDBPath := filepath.Join(config.Get().GetKBDir(), fmt.Sprintf("%d", kbID), "vectors.db")
-	m = newIndexManager(kb.IndexType, kb.IndexFilePath, vectorsDBPath, kbID, flatThreshold)
+	location := paths.Graph(kbID, configID)
+	kind := kb.IndexType
+	resetMode := kb.IndexFilePath != location || kind == model.KnowledgeBaseIndexTypeSwitching
+	if resetMode {
+		kind = model.KnowledgeBaseIndexTypeFlat
+	}
+	m = newIndexManager(kind, graphPath(kbID, configID), vectorPath(kbID), kbID, flatThreshold)
+	m.configID = configID
 	if err := m.Load(); err != nil {
 		return nil, fmt.Errorf("failed to load index manager: %w", err)
 	}
+	if (configID != 0 || embedding.Managed()) && resetMode {
+		// The persisted mode describes the active configuration. A retired
+		// configuration can finish loading, but cannot reset the new one's mode.
+		if err := m.indexStateQuery().Updates(map[string]any{"index_type": kind, "index_file_path": location}).Error; err != nil {
+			m.Close()
+			return nil, fmt.Errorf("store active KB index mode: %w", err)
+		}
+	}
 
-	managers[kbID] = m
+	managers[key] = m
 	return m, nil
 }
 
 func releaseindexManager(kbID int64) {
 	managersMu.Lock()
 	defer managersMu.Unlock()
-	if m, ok := managers[kbID]; ok {
-		m.Close()
-		delete(managers, kbID)
+	for key, manager := range managers {
+		if key.kbID == kbID {
+			manager.Close()
+			delete(managers, key)
+		}
 	}
 }
 
@@ -322,6 +360,9 @@ func SubmitDocument(docID int64) error {
 
 	workerChMu.Lock()
 	defer workerChMu.Unlock()
+	if workers == nil || !workers.ready || workers.ctx.Err() != nil {
+		return fmt.Errorf("knowledge base document worker is stopped")
+	}
 	ch := getWorkerChannelLocked(kbID)
 	select {
 	case ch <- docID:
@@ -341,22 +382,29 @@ func getDocumentKBID(docID int64) (int64, error) {
 	return doc.KnowledgeBaseID, nil
 }
 
-// getWorkerChannelLocked obtains a per-KB serial worker channel. The caller
-// holds workerChMu so Shutdown cannot close a channel while it is being used.
+// getWorkerChannelLocked registers a per-KB worker before Shutdown can wait
+// for all workers. The caller holds workerChMu and checks the worker context.
 func getWorkerChannelLocked(kbID int64) chan int64 {
 	if ch, ok := workerCh[kbID]; ok {
 		return ch
 	}
 	ch := make(chan int64, 64)
 	workerCh[kbID] = ch
-	go worker(kbID, ch)
+	ctx := workers.ctx
+	workers.done.Go(func() { worker(ctx, kbID, ch) })
 	return ch
 }
 
-func worker(kbID int64, ch chan int64) {
-	ctx := context.Background()
-	for docID := range ch {
-		processDocument(ctx, kbID, docID)
+func worker(ctx context.Context, kbID int64, ch <-chan int64) {
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case docID := <-ch:
+			if ctx.Err() == nil {
+				processDocument(ctx, kbID, docID)
+			}
+		}
 	}
 }
 
@@ -385,8 +433,7 @@ func processDocument(ctx context.Context, kbID, docID int64) {
 		return
 	}
 
-	embConfig := dops.GetEmbeddingConfig()
-	if embConfig == nil {
+	if !embedding.Available() {
 		if err := database.DB.Model(&model.Document{}).Where("id = ?", docID).Updates(map[string]interface{}{
 			"status":        model.DocumentStatusFailed,
 			"error_message": "Embedding config not found",
@@ -396,8 +443,18 @@ func processDocument(ctx context.Context, kbID, docID int64) {
 		return
 	}
 
-	embService := llm.NewEmbeddingService(embConfig.BaseURL, embConfig.APIKey, embConfig.ModelID, embeddingDim)
-	processor := newDocumentProcessor(embService)
+	processor := newDocumentProcessor(nil)
+	var release func()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	processor.bindEmbedding = func(unbound context.Context) (context.Context, error) {
+		var err error
+		ctx, release, err = embedding.Begin(unbound)
+		return ctx, err
+	}
 
 	revision, err := processor.Process(ctx, kbID, &doc)
 	if err != nil {
@@ -405,7 +462,7 @@ func processDocument(ctx context.Context, kbID, docID int64) {
 		return
 	}
 
-	if err := addVectorsToIndex(kbID, docID); err != nil {
+	if err := addVectorsToIndex(ctx, kbID, docID); err != nil {
 		markDocumentFailed(docID, fmt.Sprintf("Serving vector index update failed: %v", err))
 		return
 	}
@@ -427,11 +484,16 @@ func processDocument(ctx context.Context, kbID, docID int64) {
 		if result.RowsAffected != 1 {
 			return fmt.Errorf("revision provenance verification was lost before activation")
 		}
-		return tx.Model(&model.Document{}).Where("id = ?", docID).Updates(map[string]interface{}{
-			"status":             model.DocumentStatusReady,
-			"error_message":      "",
-			"active_revision_id": revision.ID,
-		}).Error
+		update := tx.Model(&model.Document{}).Where("id = ? AND status = ?", docID, model.DocumentStatusProcessing).Updates(map[string]interface{}{
+			"status": model.DocumentStatusReady, "error_message": "", "active_revision_id": revision.ID,
+		})
+		if update.Error != nil {
+			return update.Error
+		}
+		if update.RowsAffected != 1 {
+			return fmt.Errorf("document is no longer processing")
+		}
+		return RecordDocumentVectorChanges(tx, docID, revision.ID)
 	}); err != nil {
 		processor.updateRevisionStatus(revision.ID, model.DocumentRevisionStatusFailed, fmt.Sprintf("Activation failed: %v", err))
 		markDocumentFailed(docID, fmt.Sprintf("Revision activation failed: %v", err))
@@ -442,21 +504,6 @@ func processDocument(ctx context.Context, kbID, docID int64) {
 		applogger.Error("failed to mark superseded document relations stale", "kb_id", kbID, "doc_id", docID, "revision_id", revision.ID, "error", err)
 	}
 	applogger.Info("Document revision activated after serving indexes updated", "kb_id", kbID, "doc_id", docID, "revision_id", revision.ID)
-	// The first vector batch establishes this KB's generation. Existing KBs
-	// with unknown legacy vectors are deliberately not stamped here; startup
-	// rebuilds them before a new fingerprint can be trusted.
-	if kb.VectorCount == 0 {
-		if embeddingConfig := dops.GetEmbeddingConfig(); embeddingConfig != nil {
-			if err := database.DB.Model(&model.KnowledgeBase{}).Where("id = ? AND embedding_fingerprint = ''", kbID).Updates(map[string]interface{}{
-				"embedding_fingerprint":    embeddingFingerprint(embeddingConfig),
-				"embedding_dimension":      embeddingDim,
-				"embedding_rebuild_status": model.KnowledgeBaseEmbeddingRebuildReady,
-				"embedding_rebuild_error":  "",
-			}).Error; err != nil {
-				applogger.Error("failed to record initial KB embedding generation", "kb_id", kbID, "error", err)
-			}
-		}
-	}
 }
 
 // markDocumentFailed records a serving-path failure so callers never observe
@@ -472,8 +519,8 @@ func markDocumentFailed(docID int64, message string) {
 
 // addVectorsToIndex loads newly created vectors for a document and adds them
 // to the indexManager's in-memory index (HNSW graph or pending queue).
-func addVectorsToIndex(kbID, docID int64) error {
-	mgr, err := getOrCreateIndexManager(kbID)
+func addVectorsToIndex(ctx context.Context, kbID, docID int64) error {
+	mgr, err := getOrCreateIndexManager(ctx, kbID)
 	if err != nil {
 		return fmt.Errorf("get index manager: %w", err)
 	}
@@ -501,22 +548,33 @@ func addVectorsToIndex(kbID, docID int64) error {
 	return nil
 }
 
-// Shutdown stops all worker goroutines and releases index managers.
+// Shutdown stops admission and waits for KB workers before closing indexes.
+// Queued documents remain pending in the database for the next startup.
 func Shutdown() {
-	workerChMu.Lock()
-	for _, ch := range workerCh {
-		close(ch)
-	}
-	workerCh = make(map[int64]chan int64)
-	workerChMu.Unlock()
+	lifecycleMu.Lock()
+	defer lifecycleMu.Unlock()
+	shutdownKB()
+}
 
+func shutdownKB() {
+	workerChMu.Lock()
+	current := workers
+	if current != nil {
+		current.cancel()
+		workers = nil
+		workerCh = nil
+	}
+	workerChMu.Unlock()
+	if current == nil {
+		return
+	}
+	current.done.Wait()
 	managersMu.Lock()
 	for _, m := range managers {
 		m.Close()
 	}
-	managers = make(map[int64]*indexManager)
+	managers = make(map[indexKey]*indexManager)
 	managersMu.Unlock()
-
 	releaseAllBM25Indexes()
 }
 
@@ -531,11 +589,10 @@ func SearchMultiKB(ctx context.Context, kbIDs []int64, query string, topK int) (
 }
 
 func createVectorsDB(path string) error {
-	sqlDB, err := sql.Open("sqlite3", path)
+	store, err := newVectorStore(path)
 	if err != nil {
 		return err
 	}
-	defer sqlDB.Close()
-
-	return ensureVectorTableSchema(sqlDB)
+	store.Close()
+	return nil
 }

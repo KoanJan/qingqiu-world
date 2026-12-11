@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -23,19 +24,24 @@ import (
 
 var renderWorker = struct {
 	wake chan struct{}
+	done chan struct{}
 	once sync.Once
-}{wake: make(chan struct{}, 1)}
+}{wake: make(chan struct{}, 1), done: make(chan struct{})}
 
-// Start starts the recoverable single-flight speech worker.
-func Start(ctx context.Context) {
+// Start starts the recoverable single-flight speech worker and returns its completion signal.
+func Start(ctx context.Context) <-chan struct{} {
 	renderWorker.once.Do(func() {
 		if err := recoverInterruptedRenders(); err != nil {
 			applogger.Error("speech worker: recover interrupted renders failed", "error", err)
 			panic(err)
 		}
-		go runWorker(ctx)
+		go func() {
+			defer close(renderWorker.done)
+			runWorker(ctx)
+		}()
 		Wake()
 	})
+	return renderWorker.done
 }
 
 // recoverInterruptedRenders requeues work left in rendering by a previous
@@ -163,7 +169,7 @@ func runWorker(ctx context.Context) {
 					applogger.Error("speech worker recovered from panic while draining renders", "panic", r)
 				}
 			}()
-			for processNext(ctx) {
+			for ctx.Err() == nil && processNext(ctx) {
 			}
 		}()
 	}
@@ -179,6 +185,10 @@ func processNext(ctx context.Context) bool {
 		return false
 	}
 	if err := renderGuarded(ctx, history); err != nil {
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			// Leave the durable claim for startup recovery after cancellation.
+			return false
+		}
 		applogger.Error("speech worker: render failed", "history_id", history.ID, "message_id", history.MessageID, "attempt", history.AttemptCount, "error", err)
 		if updateErr := markRenderFailed(history.ID, err.Error()); updateErr != nil {
 			applogger.Error("speech worker: mark render failed", "history_id", history.ID, "error", updateErr)
@@ -361,7 +371,7 @@ func persistAudio(historyID, messageID int64, result renderercore.Result) (strin
 		mimeType = mimeTypeForFormat(format)
 	}
 	// Keep message delivery assets distinct from canonical voice samples.
-	relativePath := filepath.Join("messages", fmt.Sprintf("%d", messageID), fmt.Sprintf("%d.%s", historyID, format))
+	relativePath := path.Join("messages", fmt.Sprintf("%d", messageID), fmt.Sprintf("%d.%s", historyID, format))
 	path, err := resolveSpeechDataPath(relativePath)
 	if err != nil {
 		return "", "", err

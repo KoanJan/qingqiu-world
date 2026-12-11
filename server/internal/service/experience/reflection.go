@@ -46,7 +46,7 @@ type reflectOutput struct {
 // This is the public entry point called from the agent heartbeat.
 // Safe to call when the embedding service is not configured — does nothing.
 func CheckReflection(ctx context.Context, personID int64) {
-	if embeddingSvc == nil {
+	if !embeddingAvailable() {
 		return
 	}
 	var workspaces []model.Workspace
@@ -88,7 +88,7 @@ func checkNotesReflection(ctx context.Context, personID int64, source model.Agen
 	if content == "" {
 		return
 	}
-	go reflectNotes(ctx, personID, source, sourceID, content, fingerprint, fpFile)
+	backgroundJobs.Go(func() { reflectNotes(ctx, personID, source, sourceID, content, fingerprint, fpFile) })
 }
 
 // reflectNotes runs the LLM reflection for one Workspace's notes and

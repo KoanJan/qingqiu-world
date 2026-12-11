@@ -1,82 +1,178 @@
 package llm
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
 
-	openai "github.com/sashabaranov/go-openai"
+	applogger "qingqiu-world-server/internal/logger"
 )
 
-// EmbeddingService provides text embedding functionality using OpenAI-compatible APIs.
-// Used for RAG (Retrieval-Augmented Generation) vector operations.
-type EmbeddingService struct {
-	client  *openai.Client
-	modelID string
-	dim     int
+const embeddingTimeout = 45 * time.Second
+
+// EmbeddingHTTPError preserves the upstream response for configuration diagnostics.
+type EmbeddingHTTPError struct {
+	Status int
+	Body   []byte
 }
 
-// NewEmbeddingService creates an EmbeddingService with the given API configuration.
+func (e *EmbeddingHTTPError) Error() string {
+	return fmt.Sprintf("embedding provider returned HTTP %d", e.Status)
+}
+
+// EmbeddingService uses a fixed provider configuration.
+type EmbeddingService struct {
+	client               *http.Client
+	url, apiKey, modelID string
+	requested, dim       int
+}
+
+// NewEmbeddingService constructs a client with the provider's default output dimension.
 func NewEmbeddingService(baseURL, apiKey, modelID string, dim int) *EmbeddingService {
-	cfg := openai.DefaultConfig(apiKey)
-	if baseURL != "" {
-		cfg.BaseURL = baseURL
+	return NewEmbeddingClient(baseURL, apiKey, modelID, 0, dim)
+}
+
+// NewEmbeddingClient separates the optional request parameter from the expected result size.
+func NewEmbeddingClient(baseURL, apiKey, modelID string, requested, actual int) *EmbeddingService {
+	if baseURL == "" {
+		baseURL = "https://api.openai.com/v1"
 	}
 	return &EmbeddingService{
-		client:  openai.NewClientWithConfig(cfg),
-		modelID: modelID,
-		dim:     dim,
+		client: &http.Client{Timeout: embeddingTimeout},
+		url:    strings.TrimRight(baseURL, "/") + "/embeddings",
+		apiKey: apiKey, modelID: modelID, requested: requested, dim: actual,
 	}
 }
 
-// Embed generates embeddings for multiple texts in a single API call.
-func (es *EmbeddingService) Embed(ctx context.Context, texts []string) ([][]float32, error) {
-	resp, err := es.client.CreateEmbeddings(ctx, openai.EmbeddingRequestStrings{
-		Input: texts,
-		Model: openai.EmbeddingModel(es.modelID),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("embedding request failed: %w", err)
+// Embed generates one result per input in input order, including when the provider reorders its response.
+func (es *EmbeddingService) Embed(ctx context.Context, texts []string) (_ [][]float32, err error) {
+	if len(texts) == 0 {
+		return nil, nil
 	}
-
-	result := make([][]float32, 0, len(resp.Data))
-	for i, d := range resp.Data {
-		emb := d.Embedding
-		if !isValidEmbedding(emb) {
-			return nil, fmt.Errorf("invalid embedding returned for text[%d]: empty or contains NaN/Inf", i)
-		}
-		result = append(result, emb)
-	}
-
-	return result, nil
-}
-
-// isValidEmbedding checks if an embedding vector is valid.
-func isValidEmbedding(emb []float32) bool {
-	if len(emb) == 0 {
-		return false
-	}
-	for _, v := range emb {
-		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
-			return false
-		}
-	}
-	return true
-}
-
-// EmbedSingle generates an embedding for a single text.
-func (es *EmbeddingService) EmbedSingle(ctx context.Context, text string) ([]float32, error) {
-	embeddings, err := es.Embed(ctx, []string{text})
+	body, err := json.Marshal(struct {
+		Model      string   `json:"model"`
+		Input      []string `json:"input"`
+		Dimensions int      `json:"dimensions,omitempty"`
+	}{es.modelID, texts, es.requested})
 	if err != nil {
 		return nil, err
 	}
-	if len(embeddings) == 0 {
-		return nil, fmt.Errorf("no embedding returned")
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, es.url, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
 	}
-	return embeddings[0], nil
+	req.Header.Set("Content-Type", "application/json")
+	if es.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+es.apiKey)
+	}
+	start := time.Now()
+	var resp *http.Response
+	defer func() {
+		if err != nil {
+			es.logFailure(req, resp, len(texts), time.Since(start), err)
+		}
+	}()
+	resp, err = es.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("embedding request: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return nil, fmt.Errorf("read embedding provider error: %w", err)
+		}
+		return nil, &EmbeddingHTTPError{Status: resp.StatusCode, Body: raw}
+	}
+	var decoded struct {
+		Data []struct {
+			Index     *int      `json:"index"`
+			Embedding []float32 `json:"embedding"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&decoded); err != nil {
+		return nil, fmt.Errorf("decode embedding response: %w", err)
+	}
+	if len(decoded.Data) != len(texts) {
+		return nil, fmt.Errorf("embedding response has %d vectors for %d inputs", len(decoded.Data), len(texts))
+	}
+	result := make([][]float32, len(texts))
+	dimension := es.dim
+	if dimension == 0 {
+		dimension = es.requested
+	}
+	for _, entry := range decoded.Data {
+		if entry.Index == nil || *entry.Index < 0 || *entry.Index >= len(result) || result[*entry.Index] != nil {
+			return nil, fmt.Errorf("embedding response has a missing, duplicate, or invalid index")
+		}
+		if !isValidEmbedding(entry.Embedding) {
+			return nil, fmt.Errorf("embedding %d is empty, zero, or non-finite", *entry.Index)
+		}
+		if dimension == 0 {
+			dimension = len(entry.Embedding)
+		}
+		if len(entry.Embedding) != dimension {
+			return nil, fmt.Errorf("embedding %d has dimension %d, expected %d", *entry.Index, len(entry.Embedding), dimension)
+		}
+		result[*entry.Index] = entry.Embedding
+	}
+	return result, nil
 }
 
-// Dimension returns the embedding vector dimension.
-func (es *EmbeddingService) Dimension() int {
-	return es.dim
+func (es *EmbeddingService) logFailure(req *http.Request, resp *http.Response, size int, elapsed time.Duration, err error) {
+	var transport *url.Error
+	if errors.As(err, &transport) {
+		err = transport.Err
+	}
+	// Provider response bodies may echo keys or inputs. They are preserved for
+	// the caller but excluded from the diagnostic log.
+	fields := []any{"host", req.URL.Hostname(), "model_id", es.modelID, "batch_size", size, "elapsed_ms", elapsed.Milliseconds(), "error", err}
+	if resp != nil {
+		requestID := resp.Header.Get("X-Request-Id")
+		if requestID == "" {
+			requestID = resp.Header.Get("X-Dashscope-Request-Id")
+		}
+		fields = append(fields, "status", resp.StatusCode, "request_id", requestID, "retry_after", resp.Header.Get("Retry-After"))
+	}
+	applogger.Error("Embedding request failed", fields...)
 }
+
+func isValidEmbedding(vector []float32) bool {
+	nonzero := false
+	for _, component := range vector {
+		if math.IsNaN(float64(component)) || math.IsInf(float64(component), 0) {
+			return false
+		}
+		nonzero = nonzero || component != 0
+	}
+	return nonzero
+}
+
+// EmbedSingle returns the embedding of one text.
+func (es *EmbeddingService) EmbedSingle(ctx context.Context, text string) ([]float32, error) {
+	result, err := es.Embed(ctx, []string{text})
+	if err != nil {
+		return nil, err
+	}
+	return result[0], nil
+}
+
+// Probe checks one input and returns the observed dimension.
+func (es *EmbeddingService) Probe(ctx context.Context) (int, error) {
+	single, err := es.EmbedSingle(ctx, "Embedding connection test")
+	if err != nil {
+		return 0, err
+	}
+	return len(single), nil
+}
+
+// Dimension returns the configured actual vector dimension.
+func (es *EmbeddingService) Dimension() int { return es.dim }

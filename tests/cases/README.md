@@ -16,13 +16,14 @@ Every live S-case run requires **six environment variables: three for the LLM an
 
 | Directory | Kind of result | Running premise and evidence standard |
 | --- | --- | --- |
-| [`D/`](D/README.md) | Deterministic check | Fixed assertions; normally no live model. Run all cases with `npm --prefix tests run test:d`; a passing runner establishes its stated contract. See [deterministic tests](../../spec/development/testing/deterministic.md). |
+| [`D/`](D/README.md) | Deterministic check | Fixed assertions. Run all D cases with `npm --prefix tests run test:d`, including the live embedding switch case. Each case checks its own prerequisites. See [deterministic tests](../../spec/development/testing/deterministic.md). |
 | [`S/`](S/SKILL.md) | Semantic judgment | Real model configuration and inspection of original evidence; an independent judge is preferred, and provider calls can cost money. A capture alone is not `PASS`. Follow the shared [S Skill](S/SKILL.md) and [semantic standard](../../spec/development/testing/semantic.md). |
 | [`X/`](X/README.md) | Experimental evidence about a mechanism | Pinned product versions/interventions, a declared comparison and case-specific method. Follow the [minimum experiment contract](../../spec/development/testing/experiments.md); results inform design and are not routine quality or acceptance gates. |
 
 | Case guide | Behavior |
 | --- | --- |
 | [background-upload-restart](D/background-upload-restart/README.md) | Upload a background, read identical bytes after restart, reject an invalid extension, and delete it. |
+| [embedding-config-switch](D/embedding-config-switch/README.md) | Switch between two live embedding configurations and verify KB writes, vector coverage, and persistence after restart. |
 | [user-profile-restart](D/user-profile-restart/README.md) | Preserve user identity and an updated bio across a real server restart. |
 | [rag-source-order](S/rag-source-order/README.md) | Infer the third disciple from an ordered original record. |
 | [rag-insufficient-evidence](S/rag-insufficient-evidence/README.md) | Acknowledge that the original record does not identify a third disciple. |

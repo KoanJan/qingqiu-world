@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"qingqiu-world-server/internal/service/embedding"
 	"strings"
 	"testing"
 
@@ -16,29 +17,47 @@ import (
 	"gorm.io/gorm"
 )
 
-// TestEmbeddingServiceIsOptionalAtStartup verifies that a fresh database can
-// reach setup without an embedding provider, while a configured restart loads it.
+// TestEmbeddingServiceIsOptionalAtStartup verifies that saved drafts do not
+// configure ordinary calls and that a previously activated model can be restored.
 func TestEmbeddingServiceIsOptionalAtStartup(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "startup.db")), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&model.EmbeddingConfig{}); err != nil {
+	if err = db.AutoMigrate(&model.EmbeddingConfig{}, &model.EmbeddingSettings{}, &model.EmbeddingRebuildItem{}); err != nil {
 		t.Fatal(err)
 	}
 	previousDB := database.DB
 	database.DB = db
 	t.Cleanup(func() { database.DB = previousDB })
-
-	if service := getEmbeddingService(); service != nil {
-		t.Fatal("fresh installation unexpectedly initialized an embedding service")
-	}
-	config := model.EmbeddingConfig{Name: "test", ModelID: "embedding-test", BaseURL: "https://example.invalid", APIKey: "test-key"}
-	if err := db.Create(&config).Error; err != nil {
+	settings := model.EmbeddingSettings{ID: 1}
+	if err = db.Create(&settings).Error; err != nil {
 		t.Fatal(err)
 	}
-	if service := getEmbeddingService(); service == nil {
-		t.Fatal("configured installation did not initialize an embedding service")
+	cfg := model.EmbeddingConfig{Name: "test", ModelID: "embedding-test", BaseURL: "https://example.invalid", EmbeddingDimension: 2, Frozen: true}
+	if err = db.Create(&cfg).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err = embedding.Restore(); err != nil {
+		t.Fatal(err)
+	}
+	if embedding.Available() {
+		t.Fatal("unselected configuration became active")
+	}
+	if err = db.Model(&settings).Update("active_config_id", cfg.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err = embedding.Restore(); err != nil {
+		t.Fatal(err)
+	}
+	if !embedding.Available() {
+		t.Fatal("active configuration did not restore")
+	}
+	if err = db.Model(&settings).Update("active_config_id", 0).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err = embedding.Restore(); err != nil {
+		t.Fatal(err)
 	}
 }
 

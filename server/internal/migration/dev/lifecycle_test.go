@@ -44,16 +44,17 @@ func TestDeveloperBaselineMigrationAndRebase(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	writeSecondSource := func() {
+	writeLaterSources := func() {
 		t.Helper()
-		for name, content := range map[string]string{"2.sql": "development step 2", "2.go": "package scripts", "3.go": "package scripts", "4.go": "package scripts"} {
-			source := "server/internal/migration/dev/unreleased/scripts/" + name
-			path := filepath.Join(repoPath, source)
-			if err := os.WriteFile(path, []byte(content), 0600); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := worktree.Add(source); err != nil {
-				t.Fatal(err)
+		for _, step := range unreleased.Registered()[1:] {
+			for _, source := range step.SourceFiles() {
+				path := filepath.Join(repoPath, source)
+				if err := os.WriteFile(path, []byte("development migration fixture"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := worktree.Add(source); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 	}
@@ -79,7 +80,7 @@ func TestDeveloperBaselineMigrationAndRebase(t *testing.T) {
 	}
 	writeSource("development step A")
 	commit("dev.1 A")
-	writeSecondSource()
+	writeLaterSources()
 	firstHash := commit("dev.2 A")
 
 	active := filepath.Join(root, "data")
@@ -124,10 +125,10 @@ func TestDeveloperBaselineMigrationAndRebase(t *testing.T) {
 	}
 	oldSecond := AppliedStep{Revision: 2, Commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
 	newSecond := AppliedStep{Revision: 2, Commit: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
-	checkpointSource, from, err := managed.rebuildSource(baseManifest,
+	checkpointSource, from, digest, err := managed.rebuildSource(baseManifest,
 		stateAt(baseManifest, []AppliedStep{state.AppliedMigrations[0], oldSecond}),
 		[]AppliedStep{state.AppliedMigrations[0], newSecond}, 1)
-	if err != nil || from != 1 || !inside(filepath.Join(managed.store, "checkpoint"), checkpointSource) {
+	if err != nil || from != 1 || digest == "" || !inside(filepath.Join(managed.store, "checkpoint"), checkpointSource) {
 		t.Fatalf("common-prefix checkpoint = %q, from = %d, error = %v", checkpointSource, from, err)
 	}
 	interrupted, err := managed.newStage("interrupted-switch-")
@@ -214,7 +215,7 @@ func TestDeveloperBaselineMigrationAndRebase(t *testing.T) {
 	}
 	writeSource("development step B, same revision")
 	commit("dev.1 B")
-	writeSecondSource()
+	writeLaterSources()
 	secondHash := commit("dev.2 B")
 	unlock, err = Start(secondHash.String())
 	if err != nil {

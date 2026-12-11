@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"qingqiu-world-server/internal/service/embedding"
 
 	"qingqiu-world-server/internal/database"
 	"qingqiu-world-server/internal/model"
@@ -69,7 +70,21 @@ func RecordSelfHeldEventTx(tx *gorm.DB, eventType model.EventType, payload any) 
 // createEventRecord is the sole insertion boundary for referenced and
 // self-held events. A zero ref must carry a nonempty valid JSON snapshot.
 func createEventRecord(eventType model.EventType, refID int64, payloadJSON string) (int64, error) {
-	return createEventRecordWithDB(database.DB, eventType, refID, payloadJSON)
+	if !embedding.Managed() {
+		return createEventRecordWithDB(database.DB, eventType, refID, payloadJSON)
+	}
+	ctx, release, err := embedding.Begin(context.Background())
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+	var id int64
+	err = database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var err error
+		id, err = createEventRecordWithDB(tx, eventType, refID, payloadJSON)
+		return err
+	})
+	return id, err
 }
 
 // createEventRecordWithDB applies the same source invariant to every writer.
@@ -88,6 +103,11 @@ func createEventRecordWithDB(tx *gorm.DB, eventType model.EventType, refID int64
 	if err := tx.Create(event).Error; err != nil {
 		return 0, fmt.Errorf("failed to create event: %w", err)
 	}
+	if embedding.EventEligible(eventType) {
+		if err := embedding.RecordSourceChange(tx, model.EmbeddingEvent, event.ID, 0, false); err != nil {
+			return 0, err
+		}
+	}
 
 	applogger.Debug("Event created",
 		"event_id", event.ID,
@@ -100,25 +120,41 @@ func createEventRecordWithDB(tx *gorm.DB, eventType model.EventType, refID int64
 // storeEventEmbedding generates an embedding for the event content and
 // persists it to the event_vectors table.
 func storeEventEmbedding(ctx context.Context, eventID int64, content string) error {
-	embedding, err := embeddingSvc.EmbedSingle(ctx, content)
+	ctx, release, err := embedding.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("embedding generation failed: %w", err)
+		return err
 	}
-
-	blob := vectorutils.Float32SliceToBlob(embedding)
-	ev := &model.EventVector{
-		EventID:   eventID,
-		Embedding: blob,
+	defer release()
+	var source embedding.Source
+	if embedding.Managed() {
+		source, err = embedding.ReadSource(database.DB.WithContext(ctx), model.EmbeddingEvent, eventID)
+		if err != nil || len(source.Parts) == 0 {
+			return err
+		}
+		content = source.Parts[0]
+		var stored model.EventVector
+		if err = embedding.FilterVectors(ctx, database.DB.WithContext(ctx), "embedding_config_id").
+			Where("event_id=? AND source_fingerprint=?", eventID, embedding.Fingerprint(content)).Take(&stored).Error; err == nil {
+			return nil
+		}
 	}
-	if err := database.DB.Create(ev).Error; err != nil {
-		return fmt.Errorf("failed to store event vector: %w", err)
+	vector, err := embedding.EmbedSingle(ctx, content, embeddingSvc)
+	if err != nil {
+		return err
 	}
-
-	applogger.Debug("Event vector stored",
-		"event_id", eventID,
-		"dimension", len(embedding),
-	)
-	return nil
+	if !embedding.Managed() {
+		return database.DB.Create(&model.EventVector{EventID: eventID, Embedding: vectorutils.Float32SliceToBlob(vector)}).Error
+	}
+	return database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		current, err := embedding.ReadSource(tx, model.EmbeddingEvent, eventID)
+		if err != nil || len(current.Parts) == 0 {
+			return err
+		}
+		if current.Parts[0] != content {
+			return nil
+		}
+		return embedding.Save(ctx, tx, source, [][]float32{vector})
+	})
 }
 
 // CreateObservation creates a mechanical observation record for an agent.

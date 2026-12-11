@@ -145,12 +145,8 @@ func validateManifest(path string, expectedKind string) (Manifest, error) {
 	if manifest.ID != manifestID(manifest) {
 		return manifest, fmt.Errorf("%s manifest ID mismatch at %s", expectedKind, path)
 	}
-	digest, err := treeDigest(filepath.Join(path, "data"))
-	if err != nil {
-		return manifest, err
-	}
-	if digest != manifest.Digest {
-		return manifest, fmt.Errorf("%s data digest mismatch at %s", expectedKind, path)
+	if _, err := verifySnapshotFiles(filepath.Join(path, "data"), manifest.Digest); err != nil {
+		return manifest, fmt.Errorf("%s at %s: %w", expectedKind, path, err)
 	}
 	return manifest, nil
 }

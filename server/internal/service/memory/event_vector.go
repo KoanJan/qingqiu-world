@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"time"
 
 	"qingqiu-world-server/internal/model"
 
@@ -18,6 +19,7 @@ type embeddingJob struct {
 }
 
 const vectorizationChannelSize = 256
+const vectorizerDrainTimeout = 3 * time.Second
 
 // vectorizerCh is the buffered channel for async embedding generation.
 // It is purely a vectorization work queue — no event creation, no
@@ -52,7 +54,7 @@ func RecordMessageEvent(messageID int64, content string) (int64, error) {
 // EnqueueEventEmbedding schedules vectorization after a caller-owned Event
 // transaction has committed. Event persistence never depends on this queue.
 func EnqueueEventEmbedding(eventID int64, content string) {
-	if embeddingSvc != nil {
+	if EmbeddingAvailable() {
 		select {
 		case vectorizerCh <- embeddingJob{eventID: eventID, content: content}:
 		default:
@@ -88,7 +90,7 @@ func RecordJinshuEvent(jinshuID int64, content string) (int64, error) {
 		return 0, err
 	}
 
-	if embeddingSvc != nil {
+	if EmbeddingAvailable() {
 		select {
 		case vectorizerCh <- embeddingJob{eventID: eventID, content: content}:
 		default:
@@ -115,7 +117,7 @@ func RecordWorkCompletedEvent(workID int64, content string) (int64, error) {
 		return 0, err
 	}
 
-	if embeddingSvc != nil {
+	if EmbeddingAvailable() {
 		select {
 		case vectorizerCh <- embeddingJob{eventID: eventID, content: content}:
 		default:
@@ -140,7 +142,7 @@ func RecordPSDigestEvent(digestID int64, content string) (int64, error) {
 		return 0, err
 	}
 
-	if embeddingSvc != nil {
+	if EmbeddingAvailable() {
 		select {
 		case vectorizerCh <- embeddingJob{eventID: eventID, content: content}:
 		default:
@@ -162,7 +164,7 @@ func startEventVectorization(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			drainVectorizerRemaining()
+			drainVectorizerRemaining(ctx)
 			return
 		case job := <-vectorizerCh:
 			if err := storeEventEmbedding(ctx, job.eventID, job.content); err != nil {
@@ -175,11 +177,13 @@ func startEventVectorization(ctx context.Context) {
 
 // drainVectorizerRemaining processes any queued embedding jobs before
 // shutdown.
-func drainVectorizerRemaining() {
-	for {
+func drainVectorizerRemaining(ctx context.Context) {
+	drainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), vectorizerDrainTimeout)
+	defer cancel()
+	for drainCtx.Err() == nil {
 		select {
 		case job := <-vectorizerCh:
-			if err := storeEventEmbedding(context.Background(), job.eventID, job.content); err != nil {
+			if err := storeEventEmbedding(drainCtx, job.eventID, job.content); err != nil {
 				applogger.Error("Failed to store event embedding (drain)",
 					"event_id", job.eventID, "error", err)
 			}

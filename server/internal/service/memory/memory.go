@@ -7,6 +7,7 @@ import (
 
 	"qingqiu-world-server/internal/database"
 	"qingqiu-world-server/internal/model"
+	"qingqiu-world-server/internal/service/embedding"
 	"qingqiu-world-server/internal/service/llm"
 	"qingqiu-world-server/internal/service/vectorutils"
 
@@ -37,7 +38,7 @@ func Init(es *llm.EmbeddingService) {
 // EmbeddingAvailable reports whether this process has a configured embedding
 // service. The service is fixed at startup, so concurrent reads are safe.
 func EmbeddingAvailable() bool {
-	return embeddingSvc != nil
+	return embedding.Available() || (!embedding.Managed() && embeddingSvc != nil)
 }
 
 func panicIfNotReady() {
@@ -46,20 +47,20 @@ func panicIfNotReady() {
 	}
 }
 
-// Start launches event vectorization, term-index maintenance, and daily
-// observation maintenance tied to ctx. Init must be called first.
-func Start(ctx context.Context) {
+// Run runs background memory jobs and waits for them on cancellation.
+// Init must be called first.
+func Run(ctx context.Context) {
 	panicIfNotReady()
-	go startEventVectorization(ctx)
-	go startTermIndexMaintenance(ctx)
-	go runDailyCron(ctx)
-	if EmbeddingAvailable() {
-		go runDailyMemoryIndex(ctx)
-		go runVectorBackfill(ctx)
-	} else {
-		applogger.Info("Date and cognitive memory generation deferred until embedding configuration is loaded at startup")
+	var jobs sync.WaitGroup
+	jobs.Go(func() { startEventVectorization(ctx) })
+	jobs.Go(func() { startTermIndexMaintenance(ctx) })
+	jobs.Go(func() { runDailyCron(ctx) })
+	jobs.Go(func() { runDailyMemoryIndex(ctx) })
+	if !embedding.Managed() && EmbeddingAvailable() {
+		jobs.Go(func() { runVectorBackfill(ctx) })
 	}
 	applogger.Info("Memory background services started")
+	jobs.Wait()
 }
 
 // OnRetrievalHit applies chat-history retrieval hits to the corresponding
@@ -149,6 +150,11 @@ func applyRetrievalHits(personID int64, messageIDs []int64) {
 // Uses a best-effort approach: loads observations from the same session and
 // applies temporal adjacency propagation.
 func propagateRetrievalHit(obs *model.AgentObservation, delta float64) {
+	ctx, release, err := embedding.Begin(context.Background())
+	if err != nil {
+		return
+	}
+	defer release()
 	sessionID := getEventSessionID(obs.EventID)
 	if sessionID == 0 {
 		return
@@ -175,7 +181,7 @@ func propagateRetrievalHit(obs *model.AgentObservation, delta float64) {
 	// Load the hit event's embedding for semantic propagation
 	var hitEmbedding []float32
 	var ev model.EventVector
-	if err := database.DB.Where("event_id = ?", obs.EventID).First(&ev).Error; err != nil {
+	if err := embedding.FilterVectors(ctx, database.DB, "embedding_config_id").Where("event_id = ?", obs.EventID).First(&ev).Error; err != nil {
 		applogger.Error("propagateRetrievalHit: failed to load event vector, semantic propagation will be skipped",
 			"event_id", obs.EventID, "error", err)
 	} else {
@@ -183,6 +189,7 @@ func propagateRetrievalHit(obs *model.AgentObservation, delta float64) {
 	}
 
 	params := propagateParams{
+		ctx:               ctx,
 		DeltaBase:         delta,
 		HitEventID:        obs.EventID,
 		HitSessionID:      sessionID,

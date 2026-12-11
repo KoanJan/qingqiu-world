@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Button, Upload, Tag, message, Empty, Slider, Tooltip, Tabs } from 'antd';
+import { Alert, Button, Upload, Tag, message, Empty, Slider, Tooltip, Tabs } from 'antd';
 import { UploadOutlined, FileTextOutlined, EditOutlined, CheckOutlined, CloseOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import type { KnowledgeBase, Document, Agent, KBAccessPerson } from '../types';
-import { DOC_STATUS_FAILED, DOC_STATUS_DELETED } from '../types';
+import { DOC_STATUS_FAILED, DOC_STATUS_DELETED, KB_EMBEDDING_REBUILD_REQUIRED } from '../types';
 import { kbApi, agentApi } from '../services/api';
 import { logger } from '../logger';
 import { confirmDelete } from '../utils/confirm';
@@ -273,6 +273,10 @@ const KnowledgeBaseDetail: React.FC<KnowledgeBaseDetailProps> = ({ kb }) => {
         </div>
         {kb.description && (
           <div className="kb-detail-desc">{kb.description}</div>
+        )}
+        {kb.embedding_rebuild_status === KB_EMBEDDING_REBUILD_REQUIRED && (
+          <Alert type="warning" showIcon title={t('kb.vectorRebuildRequired')}
+            description={t('kb.vectorRebuildRequiredHint')} />
         )}
       </div>
 

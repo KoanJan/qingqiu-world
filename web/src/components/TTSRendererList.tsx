@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Form, Input, InputNumber, Modal, Select, Spin, Switch, message } from 'antd';
+import { Form, Input, InputNumber, Select, Switch, message } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import type { TTSProviderDefinition, TTSRenderer } from '../types';
 import { ttsRendererApi } from '../services/api';
 import { logger } from '../logger';
+import { confirmDelete } from '../utils/confirm';
 import CardActions from './CardActions';
+import CardListContent, { type ListLoadState } from './CardListContent';
+import ConfigFormModal from './ConfigFormModal';
+import ListCard from './ListCard';
 
 interface JSONSchema {
   type?: string;
@@ -39,8 +43,7 @@ export default function TTSRendererList({ showCreate, onCreateClose }: TTSRender
   const { t, i18n } = useTranslation();
   const [providers, setProviders] = useState<TTSProviderDefinition[]>([]);
   const [renderers, setRenderers] = useState<TTSRenderer[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
+  const [loadState, setLoadState] = useState<ListLoadState>('loading');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingRendererID, setEditingRendererID] = useState<number | null>(null);
   const [configuredSecretFields, setConfiguredSecretFields] = useState<string[]>([]);
@@ -54,7 +57,6 @@ export default function TTSRendererList({ showCreate, onCreateClose }: TTSRender
   const selectedSchema = useMemo(() => parseSchema(selectedProvider), [selectedProvider]);
 
   const load = useCallback(async () => {
-    setLoading(true);
     try {
       const [providerResponse, rendererResponse] = await Promise.all([
         ttsRendererApi.listProviders(),
@@ -62,13 +64,12 @@ export default function TTSRendererList({ showCreate, onCreateClose }: TTSRender
       ]);
       setProviders(providerResponse.data);
       setRenderers(rendererResponse.data);
+      setLoadState('loaded');
     } catch (error) {
       logger.error('Failed to load TTS renderer configuration', error);
-      message.error(t('ttsConfig.loadFailed'));
-    } finally {
-      setLoading(false);
+      setLoadState('failed');
     }
-  }, [t]);
+  }, []);
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
@@ -95,7 +96,6 @@ export default function TTSRendererList({ showCreate, onCreateClose }: TTSRender
   };
 
   const handleSave = async (values: Record<string, unknown>) => {
-    setSaving(true);
     try {
       const payload = {
         name: String(values.name),
@@ -115,13 +115,10 @@ export default function TTSRendererList({ showCreate, onCreateClose }: TTSRender
     } catch (error) {
       logger.error('Failed to save TTS renderer', error, 'renderer_id', editingRendererID);
       message.error(t(editingRendererID === null ? 'ttsConfig.createFailed' : 'ttsConfig.updateFailed'));
-    } finally {
-      setSaving(false);
     }
   };
 
   const handleEdit = async (renderer: TTSRenderer) => {
-    setSaving(true);
     try {
       const response = await ttsRendererApi.get(renderer.id);
       const detail = response.data;
@@ -137,17 +134,14 @@ export default function TTSRendererList({ showCreate, onCreateClose }: TTSRender
     } catch (error) {
       logger.error('Failed to load TTS renderer detail', error, 'renderer_id', renderer.id);
       message.error(t('ttsConfig.loadFailed'));
-    } finally {
-      setSaving(false);
     }
   };
 
   const handleDelete = (renderer: TTSRenderer) => {
-    Modal.confirm({
+    confirmDelete({
       title: t('ttsConfig.confirmDeleteTitle'),
       content: t('ttsConfig.confirmDelete', { name: renderer.name }),
       okText: t('common.delete'),
-      okButtonProps: { danger: true },
       cancelText: t('common.cancel'),
       onOk: async () => {
         try {
@@ -169,66 +163,56 @@ export default function TTSRendererList({ showCreate, onCreateClose }: TTSRender
   return (
     <>
       <p className="panel-note">{t('ttsConfig.description')}</p>
-      {loading ? (
-        <div className="empty-state-text"><Spin size="small" /> {t('sidebar.loading')}</div>
-      ) : renderers.length === 0 ? (
-        <div className="empty-state-text">{t('ttsConfig.noConfig')}</div>
-      ) : (
-        <div className="list-grid-2">
+      <CardListContent loadState={loadState} empty={renderers.length === 0} emptyMessage={t('ttsConfig.noConfig')}>
+        <div className="card-list-grid">
           {renderers.map(renderer => (
-            <div key={renderer.id} className="item-card">
-              <div className="item-card-header">
-                <div className="item-card-info">
-                  <div className="item-card-name">{renderer.name}</div>
-                  <div className="item-card-desc" title={renderer.description || providerName(renderer.provider)}>
-                    {providerName(renderer.provider)}{renderer.description ? ` · ${renderer.description}` : ''}
-                  </div>
-                </div>
-              </div>
-              <CardActions
-                onEdit={(event) => { event.stopPropagation(); void handleEdit(renderer); }}
-                onDelete={(event) => { event.stopPropagation(); handleDelete(renderer); }}
-              />
-            </div>
+            <ListCard
+              key={renderer.id}
+              title={renderer.name}
+              description={[providerName(renderer.provider), renderer.description].filter(Boolean).join(' · ')}
+              actions={(
+                <CardActions
+                  onEdit={(event) => { event.stopPropagation(); void handleEdit(renderer); }}
+                  onDelete={(event) => { event.stopPropagation(); handleDelete(renderer); }}
+                />
+              )}
+            />
           ))}
         </div>
-      )}
+      </CardListContent>
 
-      <Modal
+      <ConfigFormModal
         title={t(editingRendererID === null ? 'ttsConfig.create' : 'ttsConfig.edit')}
         open={modalOpen}
-        onOk={() => form.submit()}
-        onCancel={closeModal}
-        okButtonProps={{ loading: saving }}
-        okText={t(editingRendererID === null ? 'common.create' : 'common.save')}
-        cancelText={t('common.cancel')}
+        form={form}
+        onFinish={handleSave}
+        onClose={closeModal}
+        okText={t(editingRendererID === null ? 'common.create' : 'common.update')}
         destroyOnHidden
       >
-        <Form form={form} layout="vertical" onFinish={handleSave}>
-          <Form.Item name="name" label={t('ttsConfig.name')} rules={[{ required: true, message: t('ttsConfig.nameRequired') }]}>
-            <Input placeholder={t('ttsConfig.namePlaceholder')} />
-          </Form.Item>
-          <Form.Item name="provider" label={t('ttsConfig.provider')} rules={[{ required: true, message: t('ttsConfig.providerRequired') }]}>
-            <Select
-              placeholder={t('ttsConfig.providerPlaceholder')}
-              options={providers.map(provider => ({ value: provider.provider, label: provider.name }))}
-              onChange={handleProviderChange}
-              disabled={editingRendererID !== null}
-            />
-          </Form.Item>
-          {selectedProvider && <p className="tts-provider-description">{selectedProvider.description}</p>}
-          {selectedProvider?.terms_url && (
-            <p className="tts-terms-note">
-              {t('ttsConfig.providerTermsNotice')}{' '}
-              <a href={selectedProvider.terms_url} target="_blank" rel="noreferrer">{t('ttsConfig.readTerms')}</a>
-            </p>
-          )}
-          {selectedSchema && renderSchemaFields(selectedSchema, [], i18n.language, t, new Set(configuredSecretFields), editingRendererID !== null)}
-          <Form.Item name="description" label={t('ttsConfig.rendererDescription')}>
-            <Input.TextArea rows={2} placeholder={t('ttsConfig.rendererDescriptionPlaceholder')} />
-          </Form.Item>
-        </Form>
-      </Modal>
+        <Form.Item name="name" label={t('ttsConfig.name')} rules={[{ required: true, message: t('ttsConfig.nameRequired') }]}>
+          <Input placeholder={t('ttsConfig.namePlaceholder')} />
+        </Form.Item>
+        <Form.Item name="provider" label={t('ttsConfig.provider')} rules={[{ required: true, message: t('ttsConfig.providerRequired') }]}>
+          <Select
+            placeholder={t('ttsConfig.providerPlaceholder')}
+            options={providers.map(provider => ({ value: provider.provider, label: provider.name }))}
+            onChange={handleProviderChange}
+            disabled={editingRendererID !== null}
+          />
+        </Form.Item>
+        {selectedProvider && <p className="tts-provider-description">{selectedProvider.description}</p>}
+        {selectedProvider?.terms_url && (
+          <p className="tts-terms-note">
+            {t('ttsConfig.providerTermsNotice')}{' '}
+            <a href={selectedProvider.terms_url} target="_blank" rel="noreferrer">{t('ttsConfig.readTerms')}</a>
+          </p>
+        )}
+        {selectedSchema && renderSchemaFields(selectedSchema, [], i18n.language, t, new Set(configuredSecretFields), editingRendererID !== null)}
+        <Form.Item name="description" label={t('ttsConfig.rendererDescription')}>
+          <Input.TextArea rows={2} placeholder={t('ttsConfig.rendererDescriptionPlaceholder')} />
+        </Form.Item>
+      </ConfigFormModal>
     </>
   );
 }

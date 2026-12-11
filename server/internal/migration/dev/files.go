@@ -17,11 +17,7 @@ func absoluteRoot(path string) (string, error) {
 	if path == "" {
 		return "", fmt.Errorf("empty data root")
 	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Clean(abs), nil
+	return filepath.Abs(path)
 }
 
 func inside(root, path string) bool {
@@ -31,6 +27,10 @@ func inside(root, path string) bool {
 
 // copyTree copies a stopped data set without following symlinks outside it.
 func copyTree(source, target string) error {
+	return copyTreeExcept(source, target, nil)
+}
+
+func copyTreeExcept(source, target string, omitted map[string]bool) error {
 	if inside(source, target) || inside(target, source) {
 		return fmt.Errorf("managed source and destination overlap: %s, %s", source, target)
 	}
@@ -53,6 +53,9 @@ func copyTree(source, target string) error {
 			return err
 		}
 		if rel == "." {
+			return nil
+		}
+		if omitted[rel] {
 			return nil
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
@@ -94,6 +97,10 @@ func copyTree(source, target string) error {
 // treeDigest covers relative names, modes, and contents; a manifest is useful
 // only when its data still matches this digest.
 func treeDigest(root string) (string, error) {
+	return treeDigestExcept(root, nil)
+}
+
+func treeDigestExcept(root string, omitted map[string]bool) (string, error) {
 	h := sha256.New()
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -102,6 +109,9 @@ func treeDigest(root string) (string, error) {
 		rel, err := filepath.Rel(root, path)
 		if err != nil {
 			return err
+		}
+		if omitted[rel] {
+			return nil
 		}
 		info, err := entry.Info()
 		if err != nil {
