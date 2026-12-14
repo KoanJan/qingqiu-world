@@ -60,7 +60,14 @@ func TestAlarmUpgradeAndRestartPreserveTerminalStateAndDeliveryIDs(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := database.InitializeFreshAt(db, "0.1.21"); err != nil {
+	schema, err := os.ReadFile(filepath.Join("..", "..", "migration", "testdata", "0.1.21.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(string(schema)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.DBVersion{Version: "0.1.21"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(product, "tz.txt"), []byte("UTC"), 0644); err != nil {

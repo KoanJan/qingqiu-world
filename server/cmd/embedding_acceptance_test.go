@@ -161,7 +161,10 @@ func seedReleasedEmbeddingData(t *testing.T, root, providerURL string) (model.Kn
 	conn, err := db.DB()
 	requireEmbeddingAcceptance(t, err)
 	defer conn.Close()
-	requireEmbeddingAcceptance(t, database.InitializeFreshAt(db, "0.1.21"))
+	schema, err := os.ReadFile(filepath.Join("..", "internal", "migration", "testdata", "0.1.21.sql"))
+	requireEmbeddingAcceptance(t, err)
+	requireEmbeddingAcceptance(t, db.Exec(string(schema)).Error)
+	requireEmbeddingAcceptance(t, db.Create(&model.DBVersion{Version: "0.1.21"}).Error)
 	stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	requireEmbeddingAcceptance(t, db.Exec("INSERT INTO embedding_configs (name, base_url, model_id, api_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
 		"Legacy fixture", providerURL, "fixture-a", "local-fixture", stamp, stamp).Error)

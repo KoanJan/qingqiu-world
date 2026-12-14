@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"os"
 	"sync"
+	"syscall"
 	"time"
 
+	"qingqiu-world-server/cmd/internal/startupprotocol"
 	"qingqiu-world-server/internal/api"
 	"qingqiu-world-server/internal/config"
 	applogger "qingqiu-world-server/internal/logger"
@@ -37,6 +39,19 @@ func runApplication(ctx context.Context) error {
 	if err := embedding.Restore(); err != nil {
 		return fmt.Errorf("restore embedding configuration: %w", err)
 	}
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8000"
+	}
+	srv := &http.Server{Addr: ":" + port, Handler: api.SetupRouter(hub)}
+	listener, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		if errors.Is(err, syscall.EADDRINUSE) {
+			return startupFailure{startupprotocol.PortConflict, err}
+		}
+		return fmt.Errorf("listen for HTTP: %w", err)
+	}
+	defer listener.Close()
 	memory.Init(nil)
 	experience.Init(nil, publisher)
 	jinshu.SetNotificationPublisher(publisher)
@@ -69,15 +84,6 @@ func runApplication(ctx context.Context) error {
 	runtime.Start(publisher)
 	defer runtime.Shutdown()
 
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "8000"
-	}
-	srv := &http.Server{Addr: ":" + port, Handler: api.SetupRouter(hub)}
-	listener, err := net.Listen("tcp", srv.Addr)
-	if err != nil {
-		return fmt.Errorf("listen for HTTP: %w", err)
-	}
 	return serveHTTP(ctx, srv, listener, hub)
 }
 
@@ -114,6 +120,7 @@ func serveHTTP(ctx context.Context, srv *http.Server, listener net.Listener, hub
 	served := make(chan error, 1)
 	go func() {
 		applogger.Info("Server listening", "addr", listener.Addr().String())
+		_ = startupprotocol.Write(os.Stderr, startupprotocol.Ready())
 		served <- srv.Serve(listener)
 	}()
 	var serveErr error

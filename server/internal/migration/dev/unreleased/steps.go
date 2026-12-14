@@ -4,6 +4,7 @@ package unreleased
 import (
 	"embed"
 	"fmt"
+	"io/fs"
 	"path"
 	"strings"
 
@@ -50,7 +51,9 @@ func (step Step) SourceFiles() []string {
 // embeddable once every development script has been folded into a release.
 //
 //go:embed all:scripts
-var sources embed.FS
+var embeddedScripts embed.FS
+
+var sources fs.ReadFileFS = embeddedScripts
 
 // Registered returns the ordered registry without exposing its backing slice.
 func Registered() []Step {
@@ -95,16 +98,21 @@ func Validate(list []Step) error {
 // transaction. A failed step leaves only staging pending, so retry starts from
 // a complete active copy or checkpoint instead of skipping applied statements.
 func Apply(db *gorm.DB, revision int, dataRoot string) error {
-	if err := Validate(registered); err != nil {
+	return ApplyFrom(db, registered, revision, dataRoot)
+}
+
+// ApplyFrom applies a revision from the same registry used to verify its chain.
+func ApplyFrom(db *gorm.DB, steps []Step, revision int, dataRoot string) error {
+	if err := Validate(steps); err != nil {
 		return err
 	}
-	if revision < 1 || revision > len(registered) {
+	if revision < 1 || revision > len(steps) {
 		return fmt.Errorf("unknown development revision %d", revision)
 	}
 	if dataRoot == "" {
 		return fmt.Errorf("development revision %d has no staged data root", revision)
 	}
-	step := registered[revision-1]
+	step := steps[revision-1]
 	content := ""
 	if step.SQLPath != "" {
 		script, err := sources.ReadFile(step.SQLPath)

@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	"qingqiu-world-server/internal/config"
 )
 
 const releaseBuildTimeout = 5 * time.Minute
@@ -38,7 +39,11 @@ func (m *manager) runTaggedRelease(data string, release *object.Commit) error {
 	if err != nil {
 		return fmt.Errorf("read released server entrypoint: %w", err)
 	}
-	if !strings.Contains(string(mainSource), "RELEASE_MIGRATION_ONLY") {
+	startupSource, startupErr := os.ReadFile(filepath.Join(serverDir, "cmd", "startup_data.go"))
+	if startupErr != nil && !os.IsNotExist(startupErr) {
+		return startupErr
+	}
+	if !strings.Contains(string(mainSource), "RELEASE_MIGRATION_ONLY") && !strings.Contains(string(startupSource), "RELEASE_MIGRATION_ONLY") {
 		return fmt.Errorf("release %s does not support isolated migration execution; provide a baseline already at that release", release.Hash)
 	}
 	binary := filepath.Join(buildRoot, "release-server")
@@ -56,7 +61,10 @@ func (m *manager) runTaggedRelease(data string, release *object.Commit) error {
 	}
 	upgrade := exec.CommandContext(ctx, binary)
 	upgrade.Dir = serverDir
-	upgrade.Env = m.releaseEnvironment(data)
+	upgrade.Env, err = m.releaseEnvironment(data)
+	if err != nil {
+		return err
+	}
 	output, err = upgrade.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("run released migration %s: %w: %s", release.Hash, err, limitedOutput(output))
@@ -156,7 +164,7 @@ func limitedOutput(output []byte) string {
 	return strings.TrimSpace(string(output))
 }
 
-func (m *manager) releaseEnvironment(data string) []string {
+func (m *manager) releaseEnvironment(data string) ([]string, error) {
 	env := make(map[string]string)
 	for _, entry := range os.Environ() {
 		key, value, ok := strings.Cut(entry, "=")
@@ -164,18 +172,52 @@ func (m *manager) releaseEnvironment(data string) []string {
 			env[key] = value
 		}
 	}
+	var source string
+	if _, err := os.Stat(filepath.Join(data, "db", "database.db")); err == nil {
+		source, err = inspectDataDB(data)
+		if err != nil {
+			return nil, err
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	delete(env, "RELEASE_BLANK_BASELINE")
+	crossing := source != "" && compareVersions(source, "0.2.0") < 0 && compareVersions(config.AppVersion, "0.2.0") >= 0
 	for _, key := range []string{"AOS_ROOT", "AOS_META_ROOT", "JINSHU_ROOT", "WORKSPACE_ROOT", "PRIVATE_SPACE_ROOT"} {
-		path := env[key]
+		if !crossing || ((key == "WORKSPACE_ROOT" || key == "PRIVATE_SPACE_ROOT") && compareVersions(source, "0.1.13") >= 0) {
+			delete(env, key)
+			continue
+		}
+		path := strings.TrimSpace(env[key])
 		if path == "" {
 			continue
 		}
+		if path == "~" || strings.HasPrefix(path, "~"+string(filepath.Separator)) {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return nil, err
+			}
+			path = filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(path, "~"), string(filepath.Separator)))
+		}
 		abs, err := absoluteRoot(path)
 		if err != nil || !inside(m.active, abs) {
-			continue
+			return nil, fmt.Errorf("%s cannot be mapped to the isolated release data: %s", key, path)
 		}
 		rel, _ := filepath.Rel(m.active, abs)
 		env[key] = filepath.Join(data, rel)
 	}
+	if crossing {
+		if _, err := os.Lstat(filepath.Join(data, "tz.txt")); os.IsNotExist(err) {
+			blank, err := isBlankReleaseData(data)
+			if err != nil {
+				return nil, err
+			}
+			if blank {
+				env["RELEASE_BLANK_BASELINE"] = "1"
+			}
+		}
+	}
+	env["TEST_DATA_MODE"] = "0"
 	env["DATA_ROOT"] = data
 	env["LOG_DIR"] = filepath.Join(filepath.Dir(data), "release-logs")
 	env["DEV_DATA_MODE"] = "0"
@@ -184,5 +226,5 @@ func (m *manager) releaseEnvironment(data string) []string {
 	for key, value := range env {
 		result = append(result, key+"="+value)
 	}
-	return result
+	return result, nil
 }

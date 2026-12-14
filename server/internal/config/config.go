@@ -44,7 +44,7 @@ import (
 
 // AppVersion is the latest released data version. Unreleased data changes use
 // the separate development migration chain.
-const AppVersion = "0.1.21"
+const AppVersion = "0.2.0"
 
 // globalSettings is the singleton configuration instance.
 var globalSettings *Settings

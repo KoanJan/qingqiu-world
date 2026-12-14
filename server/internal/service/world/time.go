@@ -61,6 +61,52 @@ func EnsureTimezone(db *gorm.DB, dataRoot string) (*time.Location, error) {
 		return nil, fmt.Errorf("existing world is missing tz.txt: %s", path)
 	}
 
+	return writeTimezone(path)
+}
+
+type ReleaseTimezonePolicy int
+
+const (
+	KeepTimezone ReleaseTimezonePolicy = iota
+	FillMissingTimezone
+	InitializeTimezone
+)
+
+// InitReleaseTime applies the policy chosen before opening the database.
+func InitReleaseTime(dataRoot string, policy ReleaseTimezonePolicy) error {
+	loc, err := ensureReleaseTimezone(dataRoot, policy)
+	if err == nil {
+		worldTimezone.Store(loc)
+	}
+	return err
+}
+
+// ValidateTimezone checks the persisted timezone without modifying files or global state.
+func ValidateTimezone(dataRoot string) error {
+	_, err := ensureReleaseTimezone(dataRoot, KeepTimezone)
+	return err
+}
+
+func ensureReleaseTimezone(dataRoot string, policy ReleaseTimezonePolicy) (*time.Location, error) {
+	path := filepath.Join(dataRoot, "tz.txt")
+	data, err := os.ReadFile(path)
+	if err == nil {
+		loc, err := loadTimezone(string(data))
+		if err == nil {
+			return loc, nil
+		}
+		if policy == InitializeTimezone {
+			return writeTimezone(path)
+		}
+		return nil, fmt.Errorf("restore the original timezone file %s: %w", path, err)
+	}
+	if os.IsNotExist(err) && policy != KeepTimezone {
+		return writeTimezone(path)
+	}
+	return nil, fmt.Errorf("restore the original timezone file %s: %w", path, err)
+}
+
+func writeTimezone(path string) (*time.Location, error) {
 	name, err := systemTimezoneName()
 	if err != nil {
 		return nil, err

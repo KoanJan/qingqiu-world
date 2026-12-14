@@ -13,7 +13,6 @@ import (
 
 	"qingqiu-world-server/internal/config"
 	applogger "qingqiu-world-server/internal/logger"
-	"qingqiu-world-server/internal/service/aos"
 )
 
 // migrate_0_1_13 copies legacy filesystem data into the Agent Owned Space
@@ -35,7 +34,7 @@ import (
 //
 // tx is intentionally unused: this release has no SQL data conversion.
 func migrate_0_1_13(tx *gorm.DB) {
-	if err := migrateLegacyOwnedSpace(); err != nil {
+	if err := migrateLegacyOwnedSpace(filesForRelease(tx)); err != nil {
 		applogger.Error("migration 0.1.13: legacy Agent Owned Space import failed", "error", err)
 		panic(fmt.Sprintf("migration 0.1.13: %v", err))
 	}
@@ -44,9 +43,16 @@ func migrate_0_1_13(tx *gorm.DB) {
 // migrateLegacyOwnedSpace discovers all legacy person/session directories and
 // uses AOS paths for a copy-only import. Discovery and release-version
 // ownership belong here; the migration retains its own copy semantics.
-func migrateLegacyOwnedSpace() error {
+func migrateLegacyOwnedSpace(staged ...*ReleaseFiles) error {
+	var files *ReleaseFiles
+	if len(staged) > 0 {
+		files = staged[0]
+	}
 	workspaceRoot := legacyRoot("WORKSPACE_ROOT", filepath.Join(config.Get().GetDataRoot(), "workspace"))
 	privateRoot := legacyRoot("PRIVATE_SPACE_ROOT", filepath.Join(config.Get().GetDataRoot(), "private_space"))
+	if files != nil {
+		workspaceRoot, privateRoot = files.workspace, files.private
+	}
 	personIDs, err := legacyDirectoryIDs(workspaceRoot)
 	if err != nil {
 		return fmt.Errorf("list legacy workspace persons: %w", err)
@@ -61,7 +67,7 @@ func migrateLegacyOwnedSpace() error {
 
 	var migrationErrs []error
 	for _, personID := range sortedIDs(personIDs) {
-		if err := migrateLegacyPrivateSpace(personID, privateRoot); err != nil {
+		if err := migrateLegacyPrivateSpace(personID, privateRoot, files); err != nil {
 			migrationErrs = append(migrationErrs, fmt.Errorf("import legacy private space for person %d: %w", personID, err))
 		}
 
@@ -71,7 +77,7 @@ func migrateLegacyOwnedSpace() error {
 			continue
 		}
 		for _, sessionID := range sortedIDs(sessionIDs) {
-			if err := migrateLegacyWorkspace(personID, sessionID, workspaceRoot); err != nil {
+			if err := migrateLegacyWorkspace(personID, sessionID, workspaceRoot, files); err != nil {
 				migrationErrs = append(migrationErrs, fmt.Errorf("import legacy workspace for person %d session %d: %w", personID, sessionID, err))
 			}
 		}
@@ -148,10 +154,10 @@ func sortedIDs(ids map[int64]struct{}) []int64 {
 // migrateLegacyWorkspace imports one historical session directory into its AOS
 // and AOSMeta targets. It is strictly copy-only and records completion only
 // after both resource and metadata copies finish.
-func migrateLegacyWorkspace(personID, sessionID int64, legacyRoot string) error {
+func migrateLegacyWorkspace(personID, sessionID int64, legacyRoot string, files *ReleaseFiles) error {
 	legacy := filepath.Join(legacyRoot, strconv.FormatInt(personID, 10), strconv.FormatInt(sessionID, 10))
-	targetWorkspace := legacySessionWorkspacePath(personID, sessionID)
-	targetMeta := legacySessionMetaDir(personID, sessionID)
+	targetWorkspace := filepath.Join(legacyWorkRoot(personID, files), strconv.FormatInt(sessionID, 10))
+	targetMeta := filepath.Join(legacyMetaRoot(personID, files), "work", strconv.FormatInt(sessionID, 10), ".meta")
 	recorded, err := migrationAlreadyRecorded(filepath.Join(targetMeta, "legacy_workspace_imported"))
 	if err != nil {
 		return fmt.Errorf("check legacy workspace migration marker: %w", err)
@@ -180,10 +186,10 @@ func migrateLegacyWorkspace(personID, sessionID int64, legacyRoot string) error 
 
 // migrateLegacyPrivateSpace imports one historical private directory into AOS
 // and AOSMeta with the same copy-only completion semantics.
-func migrateLegacyPrivateSpace(personID int64, legacyRoot string) error {
+func migrateLegacyPrivateSpace(personID int64, legacyRoot string, files *ReleaseFiles) error {
 	legacy := filepath.Join(legacyRoot, strconv.FormatInt(personID, 10))
-	targetWork := aos.GetPrivateSpacePath(personID)
-	targetMeta := aos.GetPrivateMetaDir(personID)
+	targetWork := filepath.Join(legacyResourceRoot(personID, files), "private")
+	targetMeta := filepath.Join(legacyMetaRoot(personID, files), "private", ".meta")
 	recorded, err := migrationAlreadyRecorded(filepath.Join(targetMeta, "legacy_private_imported"))
 	if err != nil {
 		return fmt.Errorf("check legacy private migration marker: %w", err)

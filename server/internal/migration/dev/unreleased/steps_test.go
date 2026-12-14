@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"qingqiu-world-server/internal/config"
 	"qingqiu-world-server/internal/database"
@@ -20,15 +21,25 @@ func TestDevelopmentSQLRollsBackOnLaterStatementFailure(t *testing.T) {
 	if err := database.InitializeFreshAt(db, config.AppVersion); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec("ALTER TABLE llm_configs ADD COLUMN probe_required_tools_ok numeric NOT NULL DEFAULT false").Error; err != nil {
+	if err := db.Exec("CREATE TABLE development_sample (id INTEGER PRIMARY KEY, existing TEXT)").Error; err != nil {
 		t.Fatal(err)
+	}
+	previousRegistry, previousSources := registered, sources
+	t.Cleanup(func() { registered, sources = previousRegistry, previousSources })
+	registered = []Step{{BaseRelease: config.AppVersion, Revision: 1, SQLPath: "scripts/1.sql"}}
+	sources = fstest.MapFS{
+		"scripts/1.sql": {Data: []byte(`
+			ALTER TABLE development_sample ADD COLUMN first TEXT;
+			ALTER TABLE development_sample ADD COLUMN second TEXT;
+			ALTER TABLE development_sample ADD COLUMN existing TEXT;
+		`)},
 	}
 	err = Apply(db, 1, t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "execute development SQL 1") {
 		t.Fatalf("expected SQL failure at existing third column, got %v", err)
 	}
-	for _, column := range []string{"probe_status", "probe_config_hash"} {
-		if db.Migrator().HasColumn("llm_configs", column) {
+	for _, column := range []string{"first", "second"} {
+		if db.Migrator().HasColumn("development_sample", column) {
 			t.Fatalf("transaction left earlier DDL column %s behind", column)
 		}
 	}

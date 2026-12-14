@@ -11,7 +11,7 @@ This deterministic case verifies the server's background-image API across two re
 
 ## Run from the repository root
 
-Requires Node.js 20.19+ (20.x) or 22.12+, Go 1.26.1 or later, and locally available Go dependencies. The runner builds `server/cmd`, starts two owned processes on an available loopback port, and assigns a unique `DATA_ROOT`, `LOG_DIR`, and related storage roots. It does not call an LLM or embedding provider and does not use a developer's data directory.
+Requires Node.js 22.13.0 or later, Go 1.26.1 or later, and locally available Go dependencies. The runner builds `server/cmd`, starts two owned processes on an available loopback port, and assigns a unique `DATA_ROOT`, `LOG_DIR`, and related storage roots. It does not call an LLM or embedding provider and does not use a developer's data directory.
 
 ~~~bash
 npm --prefix tests run case -- cases/D/background-upload-restart/scripts/run.ts

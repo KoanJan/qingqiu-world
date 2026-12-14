@@ -1,15 +1,22 @@
 {
   "name": "qingqiu-world",
-  "version": "0.1.21",
+  "version": "0.2.0",
   "description": "Qingqiu World - A world where agents are born, grow, interact, and evolve",
   "main": "electron/dist/main.js",
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "scripts": {
     "postinstall": "cd web && npm install",
-    "dev": "tsc -p electron/tsconfig.json && node -e \"require('fs').copyFileSync('electron/splash.html','electron/dist/splash.html');require('fs').copyFileSync('electron/splash-icon.png','electron/dist/splash-icon.png')\" && electron .",
+    "dev": "npm run build:electron && electron .",
     "dev:web": "cd web && npm run dev",
     "dev:server": "cd server && ./start.sh",
     "build:web": "cd web && npm run build",
-    "build:electron": "tsc -p electron/tsconfig.json && node -e \"require('fs').copyFileSync('electron/splash.html','electron/dist/splash.html');require('fs').copyFileSync('electron/splash-icon.png','electron/dist/splash-icon.png')\"",
+    "build:electron": "npm run check:startup-protocol && tsc -p electron/tsconfig.json && node -e \"require('fs').copyFileSync('electron/splash.html','electron/dist/splash.html');require('fs').copyFileSync('electron/splash-icon.png','electron/dist/splash-icon.png')\"",
+    "compile:startup-protocol": "tsc -p protocol/tsconfig.json",
+    "generate:startup-protocol": "npm run compile:startup-protocol && node protocol/dist/generate-startup-protocol.mjs",
+    "check:startup-protocol": "npm run compile:startup-protocol && node protocol/dist/generate-startup-protocol.mjs --check",
+    "test:startup-protocol": "npm run build:electron && node --test electron/startup-protocol.test.cjs",
     "build:server": "cd server && go build -o qingqiu-world-server ./cmd/",
     "build:server:mac:amd64": "cd server && CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -o qingqiu-world-server ./cmd/",
     "build:server:mac:arm64": "cd server && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o qingqiu-world-server ./cmd/",

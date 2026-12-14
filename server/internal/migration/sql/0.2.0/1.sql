@@ -1,4 +1,4 @@
--- Development step 1: LLM compatibility probe state.
+-- Release step 1: LLM compatibility probe state.
 
 ALTER TABLE llm_configs ADD COLUMN probe_status INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE llm_configs ADD COLUMN probe_config_hash varchar(64) NOT NULL DEFAULT "";

@@ -40,7 +40,7 @@ unnecessary. Without it, bootstrap decides from the active data:
 
 | Active `DATA_ROOT` | Result |
 | --- | --- |
-| Absent or empty | A baseline is created at `config.AppVersion` (release-matched initializer for `0.1.21`, tagged release binary afterwards), active data is seeded as `dev.0`, and the development chain is applied. No manual input needed. |
+| Absent or empty | A baseline is created at `config.AppVersion` using the tagged release binary, active data is seeded as `dev.0`, and the development chain is applied. No manual input needed. |
 | Present and non-empty | Startup stops before any write with `prepare developer data: existing developer data has no trusted release baseline; provide DEV_BASELINE_SOURCE`. The active data is left untouched. |
 
 A partially deleted store behaves like the second row: a missing or damaged
@@ -107,7 +107,7 @@ exists, so a rejected checkout never creates `.developer-data`, its lock, a
 baseline, or active data.
 
 1. Open `DEV_REPO_ROOT` with a pure Go Git reader; resolve the trusted tag for
-   `config.AppVersion` (`v0.1.21`).
+   `config.AppVersion`.
 2. Verify the running source: clean worktree, `buildCommit == HEAD`, the release
    commit is a first-parent ancestor of `HEAD`, and every step in the registry
    chain is valid. Any failure stops here, before the store is created.
@@ -127,10 +127,8 @@ baseline, or active data.
 - With `DEV_BASELINE_SOURCE`: copy the backup into staging, inspect its
   `db_versions`, reject a version newer than the app, resolve its release tag,
   and freeze it as `baseline/<version>`.
-- Without it: the active data must be absent or empty. `0.1.21` predates
-  isolated release execution, so its baseline is created with the
-  release-matched initializer (`database.InitializeFreshAt`). Later releases
-  build and run the tagged source instead.
+- Without it: the active data must be absent or empty. The manager builds
+  the source at the current release tag and lets it initialize the baseline.
 - The baseline must not contain `.dev-data-version.json`.
 - The manifest is written, `bootstrap-pending.json` records the intent, the
   staged tree is renamed to `baseline/<version>`, active data is seeded as
@@ -149,7 +147,12 @@ When the app version is newer than the baseline:
    `-buildvcs=false`; the tagged source must already support
    `RELEASE_MIGRATION_ONLY`.
 3. Run that binary against the staged copy with `RELEASE_MIGRATION_ONLY=1`,
-   `DEV_DATA_MODE=0`, `DATA_ROOT=<staged>`, and remapped file roots.
+   `DEV_DATA_MODE=0` and `DATA_ROOT=<staged>`. When crossing 0.2.0, remap
+   earlier AOS, AOS metadata, and Jinshu roots under the active data root to the
+   isolated copy. An external root needs a safe copy before it can be promoted.
+   The original baseline stays intact. A verified blank baseline predating 0.2.0
+   may receive a missing timezone file in staging. Starting at 0.2.0 all
+   baselines, checkpoints, and active data require a valid timezone file.
 4. Verify the database version equals the new release, write a manifest whose
    `source_baseline` points at the old baseline, and freeze `baseline/<new>`.
 5. Switch active data to a fresh `dev.0` derived from the new baseline with

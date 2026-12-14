@@ -5,7 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.0]
+
+### Added
+- **Embedding configuration management**: Save and test multiple connections, then activate a replacement. The previous connection continues serving while the new one rebuilds vectors.
+- **Protected local upgrades**: The app and Docker verify an upgrade backup and recover from an interrupted migration on the next start. If the desktop app is too old to open the database, it tells you which version to install.
+
+### Changed
+- **Alarm reminders**: Old session-bound alarms become reminders that the Agent responds to using its current context. Previously prepared messages are no longer sent automatically.
+- **Local data layout**: Agent workspaces, private spaces, metadata, and Jinshu use their standard locations in the data directory. The original custom directories remain available after migration.
+- **World timezone**: Existing worlds use their saved timezone to keep historical dates consistent across restarts and upgrades.
 
 ### Added
 - **LLM compatibility checks**: Saving a model connection checks required tool calls and structured output. Results appear in Settings with a retest action; a new Agent assignment requires a passing result.

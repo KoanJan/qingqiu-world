@@ -14,7 +14,6 @@ import (
 
 	"qingqiu-world-server/internal/config"
 	"qingqiu-world-server/internal/database"
-	"qingqiu-world-server/internal/migration/dev/unreleased/scripts"
 	"qingqiu-world-server/internal/model"
 	"qingqiu-world-server/internal/service/embedding"
 	"qingqiu-world-server/internal/service/kb/paths"
@@ -177,8 +176,7 @@ func initializeKBAcceptance(t *testing.T, threshold int) *gorm.DB {
 		database.DB = previous
 		_ = handle.Close()
 	})
-	mustKBAcceptance(t, database.InitializeFreshAt(db, "0.1.21"))
-	mustKBAcceptance(t, db.Transaction(func(tx *gorm.DB) error { return scripts.Convert5(tx, filepath.Join(root, "data")) }))
+	mustKBAcceptance(t, database.InitializeFreshAt(db, "0.2.0"))
 	mustKBAcceptance(t, Start(context.Background(), threshold))
 	t.Cleanup(Shutdown)
 	return db

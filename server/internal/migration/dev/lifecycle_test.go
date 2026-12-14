@@ -2,9 +2,11 @@ package dev
 
 import (
 	"database/sql"
+	"gorm.io/gorm"
 	"net/url"
 	"os"
 	"path/filepath"
+	"qingqiu-world-server/internal/database"
 	"testing"
 	"time"
 
@@ -30,9 +32,17 @@ func TestDeveloperBaselineMigrationAndRebase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	steps := []unreleased.Step{
+		{BaseRelease: "0.2.0", Revision: 1, Convert: func(tx *gorm.DB, _ string) error {
+			return tx.Exec("ALTER TABLE llm_configs ADD COLUMN replay_probe INTEGER NOT NULL DEFAULT 0").Error
+		}},
+		{BaseRelease: "0.2.0", FromRevision: 1, Revision: 2, Convert: func(tx *gorm.DB, _ string) error {
+			return tx.Exec("CREATE TABLE replay_second_step (id INTEGER PRIMARY KEY)").Error
+		}},
+	}
 	writeSource := func(content string) {
 		t.Helper()
-		source := "server/internal/migration/dev/unreleased/scripts/1.sql"
+		source := "server/internal/migration/dev/unreleased/scripts/1.go"
 		path := filepath.Join(repoPath, source)
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)
@@ -46,7 +56,7 @@ func TestDeveloperBaselineMigrationAndRebase(t *testing.T) {
 	}
 	writeLaterSources := func() {
 		t.Helper()
-		for _, step := range unreleased.Registered()[1:] {
+		for _, step := range steps[1:] {
 			for _, source := range step.SourceFiles() {
 				path := filepath.Join(repoPath, source)
 				if err := os.WriteFile(path, []byte("development migration fixture"), 0600); err != nil {
@@ -75,7 +85,7 @@ func TestDeveloperBaselineMigrationAndRebase(t *testing.T) {
 		t.Fatal(err)
 	}
 	releaseHash := commit("release")
-	if _, err := repo.CreateTag("v0.1.21", releaseHash, nil); err != nil {
+	if _, err := repo.CreateTag("v0.2.0", releaseHash, nil); err != nil {
 		t.Fatal(err)
 	}
 	writeSource("development step A")
@@ -88,14 +98,29 @@ func TestDeveloperBaselineMigrationAndRebase(t *testing.T) {
 	t.Setenv("LOG_DIR", filepath.Join(root, "logs"))
 	t.Setenv("DEV_DATA_MODE", "1")
 	t.Setenv("DEV_REPO_ROOT", repoPath)
+	suppliedBase := filepath.Join(root, "released")
+	fixture, err := openDataDB(suppliedBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.InitializeFreshAt(fixture, config.AppVersion); err != nil {
+		t.Fatal(err)
+	}
+	if err := closeDataDB(fixture); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(suppliedBase, "tz.txt"), []byte("UTC"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DEV_BASELINE_SOURCE", suppliedBase)
 	config.Init()
-	unlock, err := Start(firstHash.String())
+	unlock, err := start(firstHash.String(), steps)
 	if err != nil {
 		t.Fatal(err)
 	}
 	unlock()
 
-	base := filepath.Join(active+".developer-data", "baseline", "0.1.21", "data")
+	base := filepath.Join(active+".developer-data", "baseline", "0.2.0", "data")
 	if _, err := validateManifest(filepath.Dir(base), kindBaseline); err != nil {
 		t.Fatalf("new baseline already invalid: %v", err)
 	}
@@ -105,7 +130,7 @@ func TestDeveloperBaselineMigrationAndRebase(t *testing.T) {
 	if _, err := validateManifest(filepath.Dir(base), kindBaseline); err != nil {
 		t.Fatalf("reading baseline changed it: %v", err)
 	}
-	if version, err := inspectDataDB(active); err != nil || version != "0.1.21" {
+	if version, err := inspectDataDB(active); err != nil || version != "0.2.0" {
 		t.Fatalf("active release version = %q, error = %v", version, err)
 	}
 	if !hasProbeColumn(t, active) {
@@ -115,7 +140,7 @@ func TestDeveloperBaselineMigrationAndRebase(t *testing.T) {
 		t.Fatalf("reading active data changed baseline: %v", err)
 	}
 	state, err := loadState(active)
-	if err != nil || state.DevRevision != len(unreleased.Registered()) || state.DevCommit != firstHash.String() {
+	if err != nil || state.DevRevision != len(steps) || state.DevCommit != firstHash.String() {
 		t.Fatalf("active development state = %+v, error = %v", state, err)
 	}
 	managed := &manager{active: active, store: active + ".developer-data"}
@@ -158,7 +183,7 @@ func TestDeveloperBaselineMigrationAndRebase(t *testing.T) {
 	if _, err := os.Stat(quarantine); err != nil {
 		t.Fatalf("previous active data was not quarantined: %v", err)
 	}
-	unlock, err = Start(firstHash.String())
+	unlock, err = start(firstHash.String(), steps)
 	if err != nil {
 		t.Fatalf("repeated startup: %v", err)
 	}
@@ -173,7 +198,7 @@ func TestDeveloperBaselineMigrationAndRebase(t *testing.T) {
 	t.Setenv("DATA_ROOT", importedActive)
 	t.Setenv("DEV_BASELINE_SOURCE", base)
 	config.Init()
-	unlock, err = Start(firstHash.String())
+	unlock, err = start(firstHash.String(), steps)
 	if err != nil {
 		t.Fatalf("import released backup with existing active data: %v", err)
 	}
@@ -201,7 +226,7 @@ func TestDeveloperBaselineMigrationAndRebase(t *testing.T) {
 	}
 	writeSource("rewritten development step A")
 	rewrittenHash := commit("rewrite existing dev.1 SQL")
-	if unlock, err := Start(rewrittenHash.String()); err == nil {
+	if unlock, err := start(rewrittenHash.String(), steps); err == nil {
 		unlock()
 		t.Fatal("rewritten dev.1 SQL was accepted as the original step")
 	}
@@ -217,7 +242,7 @@ func TestDeveloperBaselineMigrationAndRebase(t *testing.T) {
 	commit("dev.1 B")
 	writeLaterSources()
 	secondHash := commit("dev.2 B")
-	unlock, err = Start(secondHash.String())
+	unlock, err = start(secondHash.String(), steps)
 	if err != nil {
 		t.Fatalf("rebuild after rebase: %v", err)
 	}
@@ -272,7 +297,7 @@ func TestRejectedCheckoutLeavesStoreUntouched(t *testing.T) {
 		t.Fatal(err)
 	}
 	releaseHash := commit("release")
-	if _, err := repo.CreateTag("v0.1.21", releaseHash, nil); err != nil {
+	if _, err := repo.CreateTag("v0.2.0", releaseHash, nil); err != nil {
 		t.Fatal(err)
 	}
 	source := "server/internal/migration/dev/unreleased/scripts/1.sql"
@@ -316,7 +341,7 @@ func hasProbeColumn(t *testing.T, root string) bool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	has := db.Migrator().HasColumn("llm_configs", "probe_status")
+	has := db.Migrator().HasColumn("llm_configs", "replay_probe")
 	if err := closeDataDB(db); err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +358,7 @@ func hasProbeColumnImmutable(t *testing.T, root string) bool {
 	}
 	defer db.Close()
 	var count int
-	if err := db.QueryRow("SELECT count(*) FROM pragma_table_info('llm_configs') WHERE name = 'probe_status'").Scan(&count); err != nil {
+	if err := db.QueryRow("SELECT count(*) FROM pragma_table_info('llm_configs') WHERE name = 'replay_probe'").Scan(&count); err != nil {
 		t.Fatal(err)
 	}
 	return count != 0

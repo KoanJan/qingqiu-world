@@ -52,8 +52,8 @@ func TestFreshDatabaseInitializesCurrentReleaseOnce(t *testing.T) {
 			t.Fatalf("fresh database missing %s", table)
 		}
 	}
-	if db.Migrator().HasColumn("llm_configs", "probe_status") {
-		t.Fatal("fresh released database contains unreleased LLM probe columns")
+	if !db.Migrator().HasColumn("llm_configs", "probe_status") {
+		t.Fatal("fresh release is missing LLM probe columns")
 	}
 	if !db.Migrator().HasIndex(&model.Decision{}, "idx_decisions_external_event") {
 		t.Fatal("fresh database missing partial decision index")
@@ -87,7 +87,7 @@ func TestNonemptyDatabaseRequiresValidVersion(t *testing.T) {
 		{"missing table", "", "no db_versions table", false},
 		{"missing record", "", "no version record", true},
 		{"malformed", "0.1.bad", "invalid database version", true},
-		{"future", "0.1.23", "newer than application", true},
+		{"future", "0.2.1", "newer than application", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := startupTestDB(t)
@@ -277,19 +277,11 @@ func TestJinshuReleaseMigrationPreservesDeliveryHistory(t *testing.T) {
 
 func TestUpgradeFromLatestTagAddsProbeColumns(t *testing.T) {
 	db := startupTestDB(t)
-	if err := db.Migrator().CreateTable(&model.DBVersion{}); err != nil {
+	schema, err := os.ReadFile("testdata/0.1.21.sql")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec(`CREATE TABLE llm_configs (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		name varchar(100) NOT NULL,
-		model_id varchar(100) NOT NULL,
-		base_url varchar(255) NOT NULL,
-		api_key varchar(255) NOT NULL,
-		description TEXT NOT NULL DEFAULT '',
-		created_at datetime NOT NULL,
-		updated_at datetime NOT NULL
-	)`).Error; err != nil {
+	if err := db.Exec(string(schema)).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Exec(`INSERT INTO llm_configs

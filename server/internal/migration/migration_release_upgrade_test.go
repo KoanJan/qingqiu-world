@@ -23,7 +23,7 @@ func TestUpgradeFrom010Baseline(t *testing.T) {
 		`INSERT INTO persons (id, name, type, created_at, updated_at) VALUES (1, 'historical-agent', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
 		`INSERT INTO knowledge_bases (id, name, created_at, updated_at) VALUES (1, 'historical-kb', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
 		`INSERT INTO documents (id, knowledge_base_id, title, file_path, chunk_count, status, created_at, updated_at)
-		 VALUES (1, 1, 'Historical document', 'document.txt', 1, 2, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+		 VALUES (1, 1, 'Historical document', 'kb/1/files/document.txt', 1, 2, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
 		`INSERT INTO document_chunks (id, knowledge_base_id, document_id, chunk_index, content, created_at)
 		 VALUES (1, 1, 1, 0, 'Historical content', CURRENT_TIMESTAMP)`,
 	} {

@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"qingqiu-world-server/internal/config"
-	"qingqiu-world-server/internal/database"
 	"qingqiu-world-server/internal/migration/dev/unreleased"
+	"qingqiu-world-server/internal/service/world"
 
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/gofrs/flock"
@@ -25,6 +25,7 @@ type manager struct {
 	store  string
 	repo   *Repository
 	lock   *flock.Flock
+	steps  []unreleased.Step
 }
 
 type bootstrapRecord struct {
@@ -37,6 +38,10 @@ func (m *manager) bootstrapJournal() string { return filepath.Join(m.store, "boo
 // Start reconciles developer data before database.Init. The returned function
 // holds the data-set lock for the full server lifetime, preventing two writers.
 func Start(buildCommit string) (func(), error) {
+	return start(buildCommit, unreleased.Registered())
+}
+
+func start(buildCommit string, steps []unreleased.Step) (func(), error) {
 	if os.Getenv(modeEnv) != "1" {
 		return func() {}, nil
 	}
@@ -44,6 +49,7 @@ func Start(buildCommit string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
+	m.steps = steps
 	// Verify the checkout before creating the managed store: a rejected start
 	// must not leave .developer-data, its lock, or any managed directory behind.
 	releaseCommit, target, err := m.verifySource(buildCommit)
@@ -119,7 +125,7 @@ func (m *manager) verifySource(buildCommit string) (*object.Commit, []AppliedSte
 	if _, err := repo.FirstParentPath(releaseCommit, head); err != nil {
 		return nil, nil, err
 	}
-	target, err := targetChain(unreleased.Registered(), func(path string) (string, error) {
+	target, err := targetChain(m.steps, func(path string) (string, error) {
 		return repo.IntroducingCommit(path, releaseCommit, head)
 	})
 	if err != nil {
@@ -264,25 +270,8 @@ func (m *manager) bootstrapBaseline(currentRelease *object.Commit) (Manifest, er
 		if !empty {
 			return Manifest{}, fmt.Errorf("existing developer data has no trusted release baseline; provide DEV_BASELINE_SOURCE")
 		}
-		if version == "0.1.21" {
-			// v0.1.21 predates isolated release execution; its released
-			// LLM table is frozen in the initializer used here.
-			db, err := openDataDB(data)
-			if err != nil {
-				return Manifest{}, err
-			}
-			initErr := database.InitializeFreshAt(db, version)
-			closeErr := closeDataDB(db)
-			if initErr != nil {
-				return Manifest{}, fmt.Errorf("initialize released baseline: %w", initErr)
-			}
-			if closeErr != nil {
-				return Manifest{}, closeErr
-			}
-		} else {
-			if err := m.runTaggedRelease(data, release); err != nil {
-				return Manifest{}, fmt.Errorf("initialize baseline with release %s: %w", version, err)
-			}
+		if err := m.runTaggedRelease(data, release); err != nil {
+			return Manifest{}, fmt.Errorf("initialize baseline with release %s: %w", version, err)
 		}
 	}
 	verifiedVersion, err := inspectDataDB(data)
@@ -428,6 +417,11 @@ func (m *manager) reconcile(base Manifest, target []AppliedStep) error {
 	if err != nil || version != base.Release {
 		return fmt.Errorf("active database release %q differs from baseline %s: %v", version, base.Release, err)
 	}
+	if compareVersions(base.Release, "0.2.0") >= 0 {
+		if err := world.ValidateTimezone(m.active); err != nil {
+			return err
+		}
+	}
 	prefix := commonPrefix(state.AppliedMigrations, target)
 	if prefix == len(state.AppliedMigrations) && prefix == len(target) {
 		return nil
@@ -460,7 +454,7 @@ func (m *manager) reconcile(base Manifest, target []AppliedStep) error {
 		if err != nil {
 			return err
 		}
-		stepErr := unreleased.Apply(db, target[i].Revision, data)
+		stepErr := unreleased.ApplyFrom(db, m.steps, target[i].Revision, data)
 		closeErr := closeDataDB(db)
 		if stepErr != nil {
 			return stepErr

@@ -1,13 +1,9 @@
-package unreleased
+package migration
 
 import (
-	"path/filepath"
 	"testing"
 
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
 	"qingqiu-world-server/internal/config"
-	"qingqiu-world-server/internal/database"
 	"qingqiu-world-server/internal/model"
 	"qingqiu-world-server/internal/service/eventqueue"
 )
@@ -15,16 +11,8 @@ import (
 // Start at the immutable release schema, not AutoMigrate's new unique index.
 // Equivalent legacy/wrapped copies converge, keeping Session and Action source;
 // unrelated Events and recipients are never backfilled by this conversion.
-func TestThirdMigrationPreservesPendingDeliveryContext(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "released.db")), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sqlDB, _ := db.DB()
-	defer sqlDB.Close()
-	if err := database.InitializeFreshAt(db, config.AppVersion); err != nil {
-		t.Fatal(err)
-	}
+func TestReleaseMigration_0_2_0_PreservesPendingDeliveryContext(t *testing.T) {
+	db := releasedDatabase_0_1_21(t)
 	old := model.AgentEventBuffer{PersonID: 11, EventType: int(eventqueue.EventTypeWorkCompleted), SessionID: 31, EventID: 51,
 		PayloadJSON: `{"WorkID":71,"Guidance":"finish the task","Status":"success"}`}
 	withSource := &eventqueue.AgentEvent{Type: eventqueue.EventTypeWorkCompleted, SessionID: 31, EventID: 51,
@@ -48,11 +36,8 @@ func TestThirdMigrationPreservesPendingDeliveryContext(t *testing.T) {
 	if err := db.Create(&unrelated).Error; err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 2; i++ {
-		if err := Apply(db, 3, t.TempDir()); err != nil {
-			t.Fatal(err)
-		}
-	}
+	Run()
+	Run()
 	var rows []model.AgentEventBuffer
 	if err := db.Order("id").Find(&rows).Error; err != nil {
 		t.Fatal(err)
@@ -73,7 +58,7 @@ func TestThirdMigrationPreservesPendingDeliveryContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	if version != config.AppVersion {
-		t.Fatalf("release version changed to %s", version)
+		t.Fatalf("unexpected release version %s", version)
 	}
 	var n int64
 	if err := db.Model(&model.Event{}).Count(&n).Error; err != nil {
@@ -86,24 +71,20 @@ func TestThirdMigrationPreservesPendingDeliveryContext(t *testing.T) {
 
 // Conflicting historical records cannot be silently discarded; all conversion
 // changes roll back so the original fixture can be inspected and retried.
-func TestThirdMigrationRollsBackConflictingDuplicates(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "conflict.db")), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sqlDB, _ := db.DB()
-	defer sqlDB.Close()
-	if err := database.InitializeFreshAt(db, config.AppVersion); err != nil {
-		t.Fatal(err)
-	}
-	for _, message := range []string{`"first"`, `"different"`} {
-		if err := db.Create(&model.AgentEventBuffer{PersonID: 1, EventID: 2, EventType: int(eventqueue.EventTypeSystemNotification), PayloadJSON: message}).Error; err != nil {
+func TestReleaseMigration_0_2_0_RollsBackConflictingDuplicates(t *testing.T) {
+	db := releasedDatabase_0_1_21(t)
+	for _, payload := range []string{`{"WorkID":71,"Status":"success"}`, `{"WorkID":71,"Status":"failed"}`} {
+		if err := db.Create(&model.AgentEventBuffer{
+			PersonID: 1, EventID: 2, EventType: int(eventqueue.EventTypeWorkCompleted), PayloadJSON: payload,
+		}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := Apply(db, 3, t.TempDir()); err == nil {
-		t.Fatal("conflicting deliveries were discarded")
+	expectReleaseMigrationFailure(t, "conflicting deliveries")
+	if version := getDBVersion(); version != "0.1.21" {
+		t.Fatalf("failed migration recorded release %s", version)
 	}
+
 	var n int64
 	if err := db.Model(&model.AgentEventBuffer{}).Count(&n).Error; err != nil {
 		t.Fatal(err)
@@ -112,7 +93,7 @@ func TestThirdMigrationRollsBackConflictingDuplicates(t *testing.T) {
 		t.Fatalf("conflict lost rows: %d", n)
 	}
 	// The failed step must leave the old nonunique index in place.
-	if err := db.Create(&model.AgentEventBuffer{PersonID: 1, EventID: 2, EventType: int(eventqueue.EventTypeSystemNotification), PayloadJSON: `"first"`}).Error; err != nil {
+	if err := db.Create(&model.AgentEventBuffer{PersonID: 1, EventID: 2, EventType: int(eventqueue.EventTypeWorkCompleted), PayloadJSON: `{"WorkID":71,"Status":"success"}`}).Error; err != nil {
 		t.Fatal(err)
 	}
 }

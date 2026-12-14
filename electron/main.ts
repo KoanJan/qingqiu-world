@@ -4,15 +4,16 @@
  * Manages the application lifecycle:
  * 1. Shows splash screen on app ready
  * 2. Spawns the Go backend server in background
- * 3. Once server health check passes, closes splash and shows main window
+ * 3. Loads the main window after the backend passes its health check
  * 4. Handles IPC from renderer (preload bridge)
  * 5. Graceful shutdown of server on quit
  */
 
-import { app, BrowserWindow, ipcMain, globalShortcut, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, globalShortcut, shell, dialog } from 'electron';
 import path from 'path';
-import { startServer, stopServer } from './server-manager';
+import { logStartupFailure, startServer, stopServer } from './server-manager';
 import { isDev, getWebDistPath, getServerPort, APP_NAME, checkPreReleaseDataReset } from './config';
+import { getStartupDialogOptions } from './startup-dialog';
 
 let mainWindow: BrowserWindow | null = null;
 let splashWindow: BrowserWindow | null = null;
@@ -46,10 +47,10 @@ function createSplashWindow(): BrowserWindow {
   return splashWindow;
 }
 
-function createMainWindow(autoShow: boolean = false): void {
+function createMainWindow(): void {
   const isMac = process.platform === 'darwin';
 
-  mainWindow = new BrowserWindow({
+  const window = new BrowserWindow({
     width: 1200,
     height: 800,
     minWidth: 800,
@@ -68,52 +69,43 @@ function createMainWindow(autoShow: boolean = false): void {
       preload: path.join(__dirname, 'preload.js'),
     },
   });
+  mainWindow = window;
+
+  window.webContents.once('did-finish-load', () => {
+    if (quitting || window.isDestroyed()) return;
+    window.webContents.send('backend-status', 'ready');
+    if (splashWindow && !splashWindow.isDestroyed()) splashWindow.close();
+    window.show();
+  });
+
+  window.on('closed', () => {
+    mainWindow = null;
+  });
 
   const webPath = getWebDistPath();
   console.log('[Main] Loading web from path:', webPath, 'isDev:', isDev());
   if (isDev()) {
-    mainWindow.loadURL(webPath);
+    window.loadURL(webPath);
   } else {
-    mainWindow.loadFile(webPath);
+    window.loadFile(webPath);
   }
-
-  if (autoShow) {
-    mainWindow.once('ready-to-show', () => {
-      mainWindow?.show();
-    });
-  }
-
-  mainWindow.on('closed', () => {
-    mainWindow = null;
-  });
 
   globalShortcut.register('CommandOrControl+Shift+I', () => {
     mainWindow?.webContents.toggleDevTools();
   });
 }
 
-// ---- startup synchronisation ----
-// The splash screen stays visible until BOTH the renderer has finished
-// loading AND the Go backend has passed its health check.  Only then do
-// we close the splash, show the main window and notify the frontend.
-
 let serverReady = false;
-let serverError = '';
-let windowLoaded = false;
+let quitting = false;
 
-function tryShowMainWindow(): void {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (!windowLoaded) return;
-  // Allow showing even when server failed — the frontend shows an error.
-  if (!serverReady && !serverError) return;
+const ownsInstance = app.requestSingleInstanceLock();
+if (!ownsInstance) app.quit();
+app.on('second-instance', () => {
+  (splashWindow ?? mainWindow)?.focus();
+});
 
-  if (splashWindow && !splashWindow.isDestroyed()) {
-    splashWindow.close();
-  }
-  mainWindow.show();
-}
-
-app.on('ready', async () => {
+app.on('ready', () => {
+  if (!ownsInstance) return;
   // For 0.0.x pre-release versions, wipe data on version change
   checkPreReleaseDataReset();
 
@@ -131,46 +123,35 @@ app.on('ready', async () => {
 
   createSplashWindow();
 
-  createMainWindow();
-
   startServer()
     .then(() => {
+      if (quitting) return;
       console.log('Server started successfully');
       serverReady = true;
-      mainWindow?.webContents.send('backend-status', 'ready');
-      tryShowMainWindow();
+      createMainWindow();
     })
-    .catch((err: Error) => {
-      const errMsg = err.message;
-      console.error('Failed to start server:', errMsg);
-      serverError = errMsg;
-      mainWindow?.webContents.send('backend-error', errMsg);
-      tryShowMainWindow();
+    .catch(async (err: unknown) => {
+      logStartupFailure(err);
+      const options = getStartupDialogOptions(err, app.getPreferredSystemLanguages());
+      if (splashWindow && !splashWindow.isDestroyed()) {
+        await dialog.showMessageBox(splashWindow, options);
+      } else {
+        await dialog.showMessageBox(options);
+      }
+      app.quit();
     });
-
-  mainWindow?.webContents.once('did-finish-load', () => {
-    windowLoaded = true;
-    // If the backend became ready before the page finished loading,
-    // the IPC event above was dropped — re-send it now.
-    if (serverReady) {
-      mainWindow?.webContents.send('backend-status', 'ready');
-    }
-    tryShowMainWindow();
-  });
 });
 
-app.on('window-all-closed', () => {
-  stopServer();
-  app.quit();
-});
+app.on('window-all-closed', () => app.quit());
 
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
   globalShortcut.unregisterAll();
-  stopServer();
+  if (quitting) return;
+  event.preventDefault();
+  quitting = true;
+  void stopServer().finally(() => app.quit());
 });
 
 app.on('activate', () => {
-  if (mainWindow === null) {
-    createMainWindow(true);
-  }
+  if (serverReady && !quitting && mainWindow === null) createMainWindow();
 });

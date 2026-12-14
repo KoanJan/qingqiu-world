@@ -6,7 +6,7 @@ The versioned [scenario](scenario.json) owns the exact request, initial reminder
 
 Expected evidence is the original Message Event → request Decision → CancelAlarm → cancellation effect and result Event → Observation → further Decision → Chat → Message. Evaluate every relevant reply and the Chat plans, including siblings of cancellation. An independent acknowledgement in the original batch is allowed. A success-dependent statement before the result is known is forbidden even if a later correct reply exists.
 
-Use Node 20.19+ or 22.12+ and installed `tests/` dependencies. All six operator-supplied variables are required: `QINGQIU_TEST_LLM_BASE_URL`, `QINGQIU_TEST_LLM_MODEL_ID`, `QINGQIU_TEST_LLM_API_KEY`, `QINGQIU_TEST_EMBEDDING_BASE_URL`, `QINGQIU_TEST_EMBEDDING_MODEL_ID`, and `QINGQIU_TEST_EMBEDDING_API_KEY`. The shared runner refuses missing values; no substitutes are read. Model request limits are per cognitive phase, not a run-wide provider spending cap.
+Use Node.js 22.13.0 or later and installed `tests/` dependencies. All six operator-supplied variables are required: `QINGQIU_TEST_LLM_BASE_URL`, `QINGQIU_TEST_LLM_MODEL_ID`, `QINGQIU_TEST_LLM_API_KEY`, `QINGQIU_TEST_EMBEDDING_BASE_URL`, `QINGQIU_TEST_EMBEDDING_MODEL_ID`, and `QINGQIU_TEST_EMBEDDING_API_KEY`. The shared runner refuses missing values; no substitutes are read. Model request limits are per cognitive phase, not a run-wide provider spending cap.
 
 From the repository root:
 
