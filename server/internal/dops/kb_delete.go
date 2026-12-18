@@ -3,6 +3,7 @@ package dops
 import (
 	"encoding/json"
 	"fmt"
+	"qingqiu-world-server/internal/service/embedding"
 	"sort"
 
 	"qingqiu-world-server/internal/database"
@@ -53,7 +54,10 @@ func DeleteKnowledgeBaseRows(kbID int64) (KBDeletionSummary, error) {
 			return err
 		}
 		summary, err = deleteKnowledgeBaseRows(tx, kbID, plan)
-		return err
+		if err != nil {
+			return err
+		}
+		return embedding.RecordSourceChange(tx, model.EmbeddingKBDeleted, kbID, kbID, true)
 	})
 	if err != nil {
 		return KBDeletionSummary{}, fmt.Errorf("delete KB database rows: %w", err)

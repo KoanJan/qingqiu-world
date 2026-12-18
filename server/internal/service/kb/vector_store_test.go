@@ -2,9 +2,39 @@ package kb
 
 import (
 	"database/sql"
+	"errors"
+	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
+
+func TestOpenExistingVectorsUsesRelativePathWithoutCreatingFiles(t *testing.T) {
+	t.Chdir(t.TempDir())
+	file := "vectors #100%.db"
+	if runtime.GOOS != "windows" {
+		file = "vectors #100%?.db"
+	}
+	if store, err := openExistingVectors(file, 0); err == nil {
+		store.Close()
+		t.Fatal("opened a missing vector database")
+	}
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("opening a missing vector database created a file: %v", err)
+	}
+	if err := createVectorsDB(file); err != nil {
+		t.Fatal(err)
+	}
+	store, err := openExistingVectors(file, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	var count int
+	if err := store.db.QueryRow("SELECT COUNT(*) FROM vectors").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestNewVectorStoreRepairsNullableCreatedAt(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "vectors.db")

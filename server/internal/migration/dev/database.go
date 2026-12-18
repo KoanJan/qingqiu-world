@@ -3,9 +3,10 @@ package dev
 import (
 	"database/sql"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
+
+	"qingqiu-world-server/internal/database"
 
 	_ "github.com/glebarez/go-sqlite"
 	"github.com/glebarez/sqlite"
@@ -18,7 +19,11 @@ func openDataDB(root string) (*gorm.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
-	db, err := gorm.Open(sqlite.Open(path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_txlock=immediate"),
+	dsn, err := database.MainSQLiteFileURI(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve staged database file URI: %w", err)
+	}
+	db, err := gorm.Open(sqlite.Open(dsn),
 		&gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
 		return nil, fmt.Errorf("open staged database: %w", err)
@@ -57,14 +62,10 @@ func inspectDataDBWithMode(root string, immutable bool) (string, error) {
 	if immutable {
 		query += "&immutable=1"
 	}
-	// SQLite file URIs require slash-separated, absolute paths. On Windows a
-	// drive path such as C:\data\db\database.db must become file:///C:/data/...,
-	// so the volume prefix needs one extra leading slash.
-	uriPath := filepath.ToSlash(path)
-	if filepath.VolumeName(path) != "" {
-		uriPath = "/" + uriPath
+	dsn, err := database.SQLiteFileURI(path, query)
+	if err != nil {
+		return "", fmt.Errorf("resolve database file URI: %w", err)
 	}
-	dsn := (&url.URL{Scheme: "file", Path: uriPath, RawQuery: query}).String()
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return "", err

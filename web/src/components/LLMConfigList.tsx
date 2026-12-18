@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { QuestionCircleOutlined, WarningOutlined } from '@ant-design/icons';
 import { Tag, Tooltip, message } from 'antd';
 import { useTranslation } from 'react-i18next';
+import { CardActionButton, ConfigProbeAction } from './CardActions';
 import ConfigList from './ConfigList';
 import { llmConfigApi, systemLLMConfigApi } from '../services/api';
 import { logger } from '../logger';
@@ -32,8 +33,7 @@ interface LLMConfigListProps {
 /**
  * LLM configuration list: wraps ConfigList with LLM-specific fields and the
  * system-LLM workflow. The card of the LLM currently acting as the system LLM
- * carries a top-right tag and hides the "set as system" action; every other
- * card shows a bottom-right "S" action that makes it the system LLM.
+ * carries a status tag. Every other card offers the "S" action.
  */
 export default function LLMConfigList({ onSelectConfig, showCreate, onCreateClose, onConfigChanged, beforeDelete }: LLMConfigListProps) {
   const { t } = useTranslation();
@@ -106,9 +106,8 @@ export default function LLMConfigList({ onSelectConfig, showCreate, onCreateClos
       api={llmConfigApi}
       formFields={FORM_FIELDS}
       i18nPrefix="llmConfig"
-      primaryField="model_id"
-      secondaryField="name"
-      gridClassName="list-grid-3"
+      primaryField="name"
+      secondaryField="model_id"
       onSelectConfig={onSelectConfig}
       showCreate={showCreate}
       onCreateClose={onCreateClose}
@@ -141,22 +140,19 @@ export default function LLMConfigList({ onSelectConfig, showCreate, onCreateClos
             <span id={`system-llm-unavailable-${config.id}`} hidden>{t('llmConfig.setSystemUnavailable')}</span>}
           <Tooltip title={config.probe.status === LLMProbeStatus.Failed ? t('llmConfig.setSystemUnavailable') : t('llmConfig.setSystemTitle')} trigger={['hover', 'focus']}>
             <span>
-              <button className="item-card-action-btn" type="button" aria-label={t('llmConfig.setSystemTitle')}
+              <CardActionButton label={t('llmConfig.setSystemTitle')} kind="letter"
                 aria-disabled={config.probe.status === LLMProbeStatus.Failed || undefined}
                 aria-describedby={config.probe.status === LLMProbeStatus.Failed ? `system-llm-unavailable-${config.id}` : undefined}
-                style={{ fontSize: 13, fontWeight: 700 }}
                 onClick={(e) => {
                   e.stopPropagation();
                   if (config.probe.status === LLMProbeStatus.Failed) return;
                   void handleSetSystem(config.id);
-                }}>S</button>
+                }}>S</CardActionButton>
             </span>
           </Tooltip>
         </>}
-        <Tooltip title={t('llmConfig.retest')}>
-          <button className="item-card-action-btn" type="button" aria-label={t('llmConfig.retest')} disabled={probingID === config.id}
-            onClick={(e) => { e.stopPropagation(); void handleRetest(config.id); }}>↻</button>
-        </Tooltip>
+        <ConfigProbeAction label={t('llmConfig.retest')} disabled={probingID === config.id}
+          onClick={() => void handleRetest(config.id)} />
       </>}
     />
   );

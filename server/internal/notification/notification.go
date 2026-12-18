@@ -3,7 +3,11 @@
 // (Runtime input) and model.Event (a persisted memory record).
 package notification
 
-import "context"
+import (
+	"context"
+
+	"qingqiu-world-server/internal/model"
+)
 
 // Intent describes a committed business change that should be considered for
 // client notification. It contains no HTTP, SSE, JSON, or UI protocol details.
@@ -64,6 +68,11 @@ type PublicExperienceChanged struct {
 }
 
 func (PublicExperienceChanged) isNotificationIntent() {}
+
+// EmbeddingSwitchChanged carries the current progress of a committed switch.
+type EmbeddingSwitchChanged struct{ Status model.EmbeddingSwitchStatus }
+
+func (EmbeddingSwitchChanged) isNotificationIntent() {}
 
 // NopPublisher is safe before the composition root installs the real
 // notification router and in focused tests.

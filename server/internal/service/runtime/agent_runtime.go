@@ -3,6 +3,8 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1088,7 +1090,8 @@ func (r *agentRuntime) newWork(situation *Situation, dec action.Action) (*work, 
 		}
 	}()
 	if plan.NewWorkspace != nil {
-		workspaceRecord = &model.Workspace{PersonID: r.agentPersonID, RelativePath: fmt.Sprintf("work/pending-%d", dec.ID), Name: strings.TrimSpace(plan.NewWorkspace.Name), Purpose: strings.TrimSpace(plan.NewWorkspace.Purpose)}
+		pendingPath := path.Join("work", fmt.Sprintf("pending-%d", dec.ID))
+		workspaceRecord = &model.Workspace{PersonID: r.agentPersonID, RelativePath: pendingPath, Name: strings.TrimSpace(plan.NewWorkspace.Name), Purpose: strings.TrimSpace(plan.NewWorkspace.Purpose)}
 		if err := tx.Create(workspaceRecord).Error; err != nil {
 			tx.Rollback()
 			applogger.Error("start_work: failed to register Workspace", "action_id", dec.ID, "error", err)
@@ -1102,15 +1105,15 @@ func (r *agentRuntime) newWork(situation *Situation, dec action.Action) (*work, 
 			applogger.Error("start_work: failed to allocate Workspace directory", "workspace_id", workspaceRecord.ID, "error", err)
 			return nil, false
 		}
-		path := fmt.Sprintf("work/%d", availableID)
-		updated := tx.Exec("UPDATE workspaces SET id = ?, relative_path = ? WHERE id = ?", availableID, path, workspaceRecord.ID)
+		relativePath := path.Join("work", strconv.FormatInt(availableID, 10))
+		updated := tx.Exec("UPDATE workspaces SET id = ?, relative_path = ? WHERE id = ?", availableID, relativePath, workspaceRecord.ID)
 		if updated.Error != nil || updated.RowsAffected != 1 {
 			tx.Rollback()
 			applogger.Error("start_work: failed to set Workspace path", "workspace_id", workspaceRecord.ID, "error", updated.Error, "rows_affected", updated.RowsAffected)
 			return nil, false
 		}
 		workspaceRecord.ID = availableID
-		workspaceRecord.RelativePath = path
+		workspaceRecord.RelativePath = relativePath
 	}
 	_, _, err := aos.PrepareWorkspaceDirectories(*workspaceRecord, plan.NewWorkspace != nil)
 	if err != nil {

@@ -102,6 +102,24 @@ func TestAvailableWorkDirectoryIDSkipsMetadataOnlyPath(t *testing.T) {
 	}
 }
 
+func TestNewWorkspaceAcceptsStoredSlashPath(t *testing.T) {
+	t.Setenv("DATA_ROOT", t.TempDir())
+	config.Init()
+	initAOSTestLogger(t)
+
+	record := model.Workspace{ID: 5, PersonID: 19, RelativePath: "work/5"}
+	resourceDir, metaDir, err := PrepareWorkspaceDirectories(record, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(GetAgentOwnedSpacePath(record.PersonID), "work", "5"); resourceDir != want {
+		t.Fatalf("workspace directory = %q, want %q", resourceDir, want)
+	}
+	if want := filepath.Join(GetAgentMetaPath(record.PersonID), "work", "5", ".meta"); metaDir != want {
+		t.Fatalf("workspace metadata directory = %q, want %q", metaDir, want)
+	}
+}
+
 // TestNewWorkspaceMetadataCollisionPreservesExistingFiles verifies that a
 // failed directory claim cannot erase metadata owned by an older activity.
 func TestNewWorkspaceMetadataCollisionPreservesExistingFiles(t *testing.T) {

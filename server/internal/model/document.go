@@ -5,12 +5,13 @@ import "time"
 // Document represents an uploaded file in a knowledge base.
 // Documents go through an async processing pipeline: pending → processing → ready/failed.
 type Document struct {
-	ID               int64     `gorm:"primaryKey;autoIncrement" json:"id"`
-	KnowledgeBaseID  int64     `gorm:"not null;index;column:knowledge_base_id" json:"knowledge_base_id"`
-	Title            string    `gorm:"type:varchar(500);not null" json:"title"`
-	SourceKind       int       `gorm:"not null;default:0" json:"source_kind"` // 0=local upload; the only implemented source kind.
-	SourceURI        string    `gorm:"type:varchar(500);not null;default:''" json:"source_uri"`
-	Source           string    `gorm:"type:varchar(500);not null;default:''" json:"source"`
+	ID              int64  `gorm:"primaryKey;autoIncrement" json:"id"`
+	KnowledgeBaseID int64  `gorm:"not null;index;column:knowledge_base_id" json:"knowledge_base_id"`
+	Title           string `gorm:"type:varchar(500);not null" json:"title"`
+	SourceKind      int    `gorm:"not null;default:0" json:"source_kind"` // 0=local upload; the only implemented source kind.
+	SourceURI       string `gorm:"type:varchar(500);not null;default:''" json:"source_uri"`
+	Source          string `gorm:"type:varchar(500);not null;default:''" json:"source"`
+	// FilePath is the original upload location relative to DATA_ROOT.
 	FilePath         string    `gorm:"type:varchar(500);not null;default:''" json:"file_path"`
 	FileSize         int64     `gorm:"not null;default:0" json:"file_size"`
 	FileType         string    `gorm:"type:varchar(20);not null;default:''" json:"file_type"`

@@ -1,6 +1,6 @@
 /** Offline checks for semantic capture, runner boundaries, and RAG evidence. */
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -20,20 +20,26 @@ test("missing retrieval trace differs from a completed lookup that returned no e
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   const fixture = path.join(temp, "source.md");
   writeFileSync(fixture, "source passage");
+  const productRoot = path.join(temp, "product");
+  const stored = path.posix.join("kb", "1", "files", "source.md");
+  const upload = path.join(productRoot, stored);
+  mkdirSync(path.dirname(upload), { recursive: true });
+  copyFileSync(fixture, upload);
   const session = {
     document: { id: 7, active_revision_id: 3 },
     kb_id: 1,
     agent_id: 2,
   };
   const evidence: Parameters<typeof checkDbEvidence>[0] = {
-    document: { knowledge_base_id: 1, status: 2, active_revision_id: 3, file_path: fixture },
+    document: { knowledge_base_id: 1, status: 2, active_revision_id: 3, file_path: stored },
     kb_access: [{ person_id: 2, kb_id: 1 }],
     active_chunks: [{ id: 9 }],
     works: [],
     interactions: [],
     kb_usage_traces: [],
   };
-  assert.deepEqual(checkDbEvidence(evidence, session, fixture), [
+  const check = () => checkDbEvidence(evidence, session, fixture, productRoot);
+  assert.deepEqual(check(), [
     "record: no persisted work records for the chat session",
     "record: no KB retrieval trace was recorded for the chat session",
   ]);
@@ -47,11 +53,11 @@ test("missing retrieval trace differs from a completed lookup that returned no e
       returned_evidence_count: 0,
     },
   ];
-  assert.deepEqual(checkDbEvidence(evidence, session, fixture), [
+  assert.deepEqual(check(), [
     "retrieval: KB retrieval returned no source evidence",
   ]);
   evidence.kb_usage_traces[0]!.returned_evidence_count = 1;
-  assert.deepEqual(checkDbEvidence(evidence, session, fixture), []);
+  assert.deepEqual(check(), []);
 });
 
 test("event observation alone does not close an in-flight decision or Work", () => {

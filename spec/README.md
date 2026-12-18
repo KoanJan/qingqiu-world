@@ -2,12 +2,12 @@
 
 This directory contains development and collaboration rules that apply across releases. They give contributors a common basis for design review, implementation, and acceptance. Domain design and release-specific decisions belong in their respective design documents.
 
-The adopted Git workflow is **Issue -> main**. These documents describe the project's current standards. This directory is self-contained and does not require links to documents outside `spec/`. If a standard conflicts with established domain semantics or an approved release design, examine the conflict and update the standard; do not change an established design merely to make the standards appear complete.
+The adopted Git workflow is **Issue -> main**. These documents describe the project's current standards and link to code declarations that define shared contracts. If a standard conflicts with established domain semantics or an approved release design, examine the conflict and update the standard. Preserve established designs when the only reason to change them would be to make the standards appear complete.
 
 | Area | Document | Focus |
 | --- | --- | --- |
 | Development | [General software design](development/general.md) | Responsibilities, dependencies, reuse, complexity, and behavioral contracts |
-| Development | [Go project](development/go_project.md) | Domain types, code organization, error handling, and verification |
+| Development | [Go project](development/go_project.md) | Domain types, code organization, API responses, and verification |
 | Development | [Database](development/database.md) | Data constraints, provenance, migrations, and derived indexes |
 | Development | [Web project](development/web_project.md) | UI structure, themes, copy, and interaction |
 | Development | [Prompts and tools](development/prompt_and_tools.md) | Information selection, narrative, tool contracts, and result presentation |

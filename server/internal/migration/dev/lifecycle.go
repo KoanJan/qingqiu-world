@@ -368,7 +368,7 @@ func (m *manager) seedActive(base Manifest) error {
 	if err != nil {
 		return err
 	}
-	if err := copyTree(filepath.Join(m.store, "baseline", base.Release, "data"), filepath.Join(stage, "data")); err != nil {
+	if err := copySnapshot(filepath.Join(m.store, "baseline", base.Release, "data"), filepath.Join(stage, "data"), base.Digest); err != nil {
 		return err
 	}
 	if err := writeJSONAtomic(filepath.Join(stage, "data", stateFile), initialState(base)); err != nil {
@@ -432,7 +432,7 @@ func (m *manager) reconcile(base Manifest, target []AppliedStep) error {
 	if prefix == len(state.AppliedMigrations) && prefix == len(target) {
 		return nil
 	}
-	source, from, err := m.rebuildSource(base, state, target, prefix)
+	source, from, digest, err := m.rebuildSource(base, state, target, prefix)
 	if err != nil {
 		return err
 	}
@@ -441,7 +441,12 @@ func (m *manager) reconcile(base Manifest, target []AppliedStep) error {
 		return err
 	}
 	data := filepath.Join(stage, "data")
-	if err := copyTree(source, data); err != nil {
+	if digest == "" {
+		err = copyTree(source, data)
+	} else {
+		err = copySnapshot(source, data, digest)
+	}
+	if err != nil {
 		return err
 	}
 	for i := from; i < len(target); i++ {
@@ -483,41 +488,41 @@ func (m *manager) reconcile(base Manifest, target []AppliedStep) error {
 	return m.switchActive(data, reasonUpgrade)
 }
 
-func (m *manager) rebuildSource(base Manifest, state State, target []AppliedStep, prefix int) (string, int, error) {
+func (m *manager) rebuildSource(base Manifest, state State, target []AppliedStep, prefix int) (path string, from int, digest string, err error) {
 	if prefix == len(state.AppliedMigrations) {
-		return m.active, prefix, nil
+		return m.active, prefix, "", nil
 	}
 	for i := prefix; i > 0; i-- {
 		path := filepath.Join(m.store, "checkpoint", checkpointName(base.ID, target[i-1]))
 		if _, err := os.Stat(path); os.IsNotExist(err) {
 			continue
 		} else if err != nil {
-			return "", 0, err
+			return "", 0, "", err
 		}
 		manifest, err := validateManifest(path, kindCheckpoint)
 		if err != nil {
-			return "", 0, err
+			return "", 0, "", err
 		}
 		if manifest.SourceBaseline != base.ID || commonPrefix(manifest.Chain, target[:i]) != i || len(manifest.Chain) != i {
-			return "", 0, fmt.Errorf("checkpoint chain mismatch at revision %d", i)
+			return "", 0, "", fmt.Errorf("checkpoint chain mismatch at revision %d", i)
 		}
 		checkpointState, err := loadState(filepath.Join(path, "data"))
 		if err != nil {
-			return "", 0, fmt.Errorf("checkpoint state mismatch at revision %d: %v", i, err)
+			return "", 0, "", fmt.Errorf("checkpoint state mismatch at revision %d: %v", i, err)
 		}
 		if err := checkpointState.validate(base); err != nil {
-			return "", 0, fmt.Errorf("checkpoint state mismatch at revision %d: %w", i, err)
+			return "", 0, "", fmt.Errorf("checkpoint state mismatch at revision %d: %w", i, err)
 		}
 		if checkpointState.DevRevision != i || commonPrefix(checkpointState.AppliedMigrations, target[:i]) != i {
-			return "", 0, fmt.Errorf("checkpoint chain mismatch at revision %d", i)
+			return "", 0, "", fmt.Errorf("checkpoint chain mismatch at revision %d", i)
 		}
 		version, err := inspectImmutableDataDB(filepath.Join(path, "data"))
 		if err != nil || version != base.Release {
-			return "", 0, fmt.Errorf("checkpoint database version %q differs from %s: %v", version, base.Release, err)
+			return "", 0, "", fmt.Errorf("checkpoint database version %q differs from %s: %v", version, base.Release, err)
 		}
-		return filepath.Join(path, "data"), i, nil
+		return filepath.Join(path, "data"), i, manifest.Digest, nil
 	}
-	return filepath.Join(m.store, "baseline", base.Release, "data"), 0, nil
+	return filepath.Join(m.store, "baseline", base.Release, "data"), 0, base.Digest, nil
 }
 
 func (m *manager) saveCheckpoint(base Manifest, state State, data string) error {
@@ -567,7 +572,7 @@ func (m *manager) promoteBaseline(old Manifest, release *object.Commit) (Manifes
 		return Manifest{}, err
 	}
 	data := filepath.Join(stage, "data")
-	if err := copyTree(filepath.Join(m.store, "baseline", old.Release, "data"), data); err != nil {
+	if err := copySnapshot(filepath.Join(m.store, "baseline", old.Release, "data"), data, old.Digest); err != nil {
 		return Manifest{}, err
 	}
 	if err := m.runTaggedRelease(data, release); err != nil {
@@ -591,7 +596,7 @@ func (m *manager) promoteBaseline(old Manifest, release *object.Commit) (Manifes
 	if err != nil {
 		return Manifest{}, err
 	}
-	if err := copyTree(filepath.Join(newBaseline, "data"), filepath.Join(active, "data")); err != nil {
+	if err := copySnapshot(filepath.Join(newBaseline, "data"), filepath.Join(active, "data"), manifest.Digest); err != nil {
 		return Manifest{}, err
 	}
 	if err := writeJSONAtomic(filepath.Join(active, "data", stateFile), initialState(manifest)); err != nil {

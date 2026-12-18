@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"qingqiu-world-server/internal/service/embedding"
 	goruntime "runtime"
 	"sort"
 	"strconv"
@@ -720,12 +721,25 @@ func commitCognitiveFinish(ctx context.Context, process model.CognitiveProcess, 
 		if result.Outcome != cognitiveNoResult {
 			if req.MemoryID == 0 {
 				created := model.CognitiveMemory{PersonID: process.PersonID, Description: req.Description, Embedding: descriptionEmbedding, ImpressionEmbedding: impressionEmbedding}
+				if embedding.Managed() {
+					created.Embedding = []byte{}
+					created.ImpressionEmbedding = []byte{}
+				}
 				if err := tx.Create(&created).Error; err != nil {
 					return err
 				}
 				version := model.CognitiveMemoryVersion{MemoryID: created.ID, Revision: 1, Impression: result.Impression, Understanding: result.Understanding, ProcessID: process.ID}
 				if err := tx.Create(&version).Error; err != nil {
 					return err
+				}
+				if embedding.Managed() {
+					source := embedding.Source{Kind: model.EmbeddingCognitiveMemory, ID: created.ID, VersionID: version.ID, Parts: []string{req.Description, result.Impression}}
+					if err := embedding.Save(ctx, tx, source, [][]float32{vectorutils.BlobToFloat32Slice(descriptionEmbedding), vectorutils.BlobToFloat32Slice(impressionEmbedding)}); err != nil {
+						return err
+					}
+					if err := embedding.RecordSourceChange(tx, source.Kind, source.ID, 0, false); err != nil {
+						return err
+					}
 				}
 			} else {
 				var owned model.CognitiveMemory
@@ -747,9 +761,17 @@ func commitCognitiveFinish(ctx context.Context, process model.CognitiveProcess, 
 					if err := tx.Create(&version).Error; err != nil {
 						return err
 					}
+					if embedding.Managed() {
+						if err := embedding.SaveImpression(ctx, tx, owned.ID, version.ID, result.Impression, impressionEmbedding); err != nil {
+							return err
+						}
+						if err := embedding.RecordSourceChange(tx, model.EmbeddingCognitiveMemory, owned.ID, 0, false); err != nil {
+							return err
+						}
+					}
 				}
 				updates := map[string]any{"updated_at": time.Now()}
-				if result.Outcome == cognitiveWriteCognition {
+				if result.Outcome == cognitiveWriteCognition && !embedding.Managed() {
 					updates["impression_embedding"] = impressionEmbedding
 				}
 				if err := tx.Model(&model.CognitiveMemory{}).Where("id = ? AND person_id = ?", owned.ID, process.PersonID).Updates(updates).Error; err != nil {
@@ -1185,6 +1207,11 @@ func (r *agentRuntime) finishCognitiveProcess(ctx context.Context, process model
 		r.failCognitiveProcess(process, err)
 		return
 	}
+	ctx, release, err := embedding.Begin(ctx)
+	if err != nil {
+		return
+	}
+	defer release()
 	var descriptionEmbedding, impressionEmbedding []byte
 	if result.Outcome == cognitiveWriteCognition && req.MemoryID == 0 {
 		vector, err := memory.EmbedCognitiveText(ctx, req.Description)
