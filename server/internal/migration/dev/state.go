@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"qingqiu-world-server/internal/migration/dev/unreleased"
+	"qingqiu-world-server/internal/service/world"
 )
 
 const stateFile = ".dev-data-version.json"
@@ -144,6 +145,11 @@ func validateManifest(path string, expectedKind string) (Manifest, error) {
 	}
 	if manifest.ID != manifestID(manifest) {
 		return manifest, fmt.Errorf("%s manifest ID mismatch at %s", expectedKind, path)
+	}
+	if compareVersions(manifest.Release, "0.2.0") >= 0 {
+		if err := world.ValidateTimezone(filepath.Join(path, "data")); err != nil {
+			return manifest, err
+		}
 	}
 	if _, err := verifySnapshotFiles(filepath.Join(path, "data"), manifest.Digest); err != nil {
 		return manifest, fmt.Errorf("%s at %s: %w", expectedKind, path, err)

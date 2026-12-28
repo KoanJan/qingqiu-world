@@ -107,26 +107,6 @@ func ResetPre010(version string) error {
 
 func initializeCurrent(tx *gorm.DB, version string) error {
 	models := allModels()
-	if version == "0.1.21" {
-		for i, entry := range models {
-			switch entry.(type) {
-			case *model.Alarm:
-				models[i] = &model.ScheduledEvent{}
-			case *model.LLMConfig:
-				models[i] = &releasedLLMConfig{}
-			case *model.AgentEventBuffer:
-				models[i] = &releasedAgentEventBuffer{}
-			case *model.EmbeddingConfig:
-				models[i] = &releasedEmbeddingConfig{}
-			case *model.EventVector:
-				models[i] = &releasedEventVector{}
-			case *model.AgentExperienceVector:
-				models[i] = &releasedAgentExperienceVector{}
-			case *model.PublicExperienceVector:
-				models[i] = &releasedPublicExperienceVector{}
-			}
-		}
-	}
 	if err := tx.Migrator().CreateTable(models...); err != nil {
 		return fmt.Errorf("create current-release tables: %w", err)
 	}
@@ -138,6 +118,9 @@ func initializeCurrent(tx *gorm.DB, version string) error {
 	}
 	if err := tx.Create(&model.SearchConfig{Provider: "tavily", APIKey: "", Description: "", IsActive: false}).Error; err != nil {
 		return fmt.Errorf("seed search config: %w", err)
+	}
+	if err := tx.Create(&model.EmbeddingSettings{ID: 1}).Error; err != nil {
+		return fmt.Errorf("seed embedding settings: %w", err)
 	}
 	if err := tx.Create(&model.DBVersion{Version: version, Description: "Fresh installation"}).Error; err != nil {
 		return fmt.Errorf("record fresh database version %s: %w", version, err)
@@ -183,6 +166,13 @@ func allModels() []any {
 		&model.Person{},
 		&model.LLMConfig{},
 		&model.EmbeddingConfig{},
+		&model.EmbeddingSettings{},
+		&model.EmbeddingSwitchTask{},
+		&model.EmbeddingRebuildScan{},
+		&model.EmbeddingRebuildItem{},
+		&model.DailyMemoryVector{},
+		&model.CognitiveMemoryVector{},
+		&model.CognitiveMemoryVersionVector{},
 		&model.AgentConfig{},
 		&model.Session{},
 		&model.Message{},

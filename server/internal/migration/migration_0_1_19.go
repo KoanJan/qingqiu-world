@@ -27,7 +27,7 @@ func migrate_0_1_19(tx *gorm.DB) {
 		panic(fmt.Sprintf("0.1.19: list persons: %v", err))
 	}
 	for _, personID := range personIDs {
-		root := legacySessionWorkspaceRoot(personID)
+		root := legacyWorkRoot(personID, filesForRelease(tx))
 		entries, err := os.ReadDir(root)
 		if os.IsNotExist(err) {
 			entries = nil

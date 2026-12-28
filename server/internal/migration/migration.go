@@ -23,6 +23,7 @@ import (
 	"qingqiu-world-server/internal/database"
 	applogger "qingqiu-world-server/internal/logger"
 
+	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 )
 
@@ -102,6 +103,7 @@ var migrations = []migration{
 	},
 	{version: "0.1.20", description: "Add memos"},
 	{version: "0.1.21", description: "Add cognitive memories and decision thoughts"},
+	{version: "0.2.0", description: "Migrate reminders, files, and embedding configurations", fn: migrate_0_2_0},
 }
 
 // Run selects the empty, legacy-reset, or sequential release-upgrade path.
@@ -114,6 +116,14 @@ func Run() {
 		panic(fmt.Sprintf("inspect database before migration: %v", err))
 	}
 	if empty {
+		currentVersion = ""
+	}
+	RunFrom(normalizeSourceVersion(currentVersion), nil)
+}
+
+// RunFrom uses the same source version that was authorized before backup.
+func RunFrom(currentVersion string, files *ReleaseFiles) {
+	if currentVersion == "" {
 		if err := database.InitializeFresh(config.AppVersion); err != nil {
 			panic(fmt.Sprintf("initialize fresh database: %v", err))
 		}
@@ -156,7 +166,7 @@ func Run() {
 					panic(fmt.Sprintf("release migration %s failed: %v", m.version, cause))
 				}
 			}()
-			if err := executeReleaseStep(m); err != nil {
+			if err := executeReleaseStepWithFiles(m, files); err != nil {
 				panic(err)
 			}
 		}()
@@ -223,7 +233,14 @@ func nextReleaseVersion(previous, next [3]int) bool {
 
 // executeReleaseStep keeps structure, data, and the version marker atomic.
 func executeReleaseStep(m migration) error {
+	return executeReleaseStepWithFiles(m, nil)
+}
+
+func executeReleaseStepWithFiles(m migration, files *ReleaseFiles) error {
 	return database.DB.Transaction(func(tx *gorm.DB) error {
+		if files != nil {
+			tx = tx.Set(releaseFilesKey, files).Session(&gorm.Session{})
+		}
 		if m.beforeSQL != nil {
 			m.beforeSQL(tx)
 		}
@@ -240,12 +257,81 @@ func executeReleaseStep(m migration) error {
 // inspectDatabase distinguishes a truly empty schema from missing or unreadable
 // version metadata. Neither failure mode is allowed to clear existing data.
 func inspectDatabase() (version string, empty bool, err error) {
+	return inspectDatabaseAt(database.DB, config.Get().DataRoot)
+}
+
+func normalizeSourceVersion(version string) string {
+	if version == "0.0.35" {
+		return "0.1.0"
+	}
+	return version
+}
+
+// NewerDatabaseError gives the startup dialog both versions when the database
+// requires a newer application.
+type NewerDatabaseError struct {
+	Source, Application string
+}
+
+func (e NewerDatabaseError) Error() string {
+	return fmt.Sprintf("database version %s is newer than application %s", e.Source, e.Application)
+}
+
+// ReadSourceVersion inspects a stopped data directory without opening it for writes.
+func ReadSourceVersion(root string) (string, error) {
+	path := filepath.Join(root, "db", "database.db")
+	if info, err := os.Lstat(path); os.IsNotExist(err) {
+		hasData, err := hasDataOutsideEmptyDatabase(root)
+		if err == nil && hasData {
+			err = fmt.Errorf("nonempty data directory has no versioned database: %s", path)
+		}
+		return "", err
+	} else if err != nil {
+		return "", err
+	} else if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("database is not a regular file: %s", path)
+	}
+	uri, err := database.SQLiteFileURI(path, "mode=ro")
+	if err != nil {
+		return "", err
+	}
+	db, err := gorm.Open(sqlite.Open(uri), &gorm.Config{})
+	if err != nil {
+		return "", err
+	}
+	conn, err := db.DB()
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	source, _, err := inspectDatabaseAt(db, root)
+	if err != nil {
+		return "", err
+	}
+	source = normalizeSourceVersion(source)
+	if source != "" {
+		version, err := parseVersion(source)
+		if err != nil {
+			return "", err
+		}
+		app, _ := parseVersion(config.AppVersion)
+		if versionLess(app, version) {
+			return "", NewerDatabaseError{Source: source, Application: config.AppVersion}
+		}
+		if !IsResetSource(source) && !isRegisteredRelease(source) {
+			return "", fmt.Errorf("unrecognized database release %s", source)
+		}
+	}
+	return source, nil
+}
+
+func inspectDatabaseAt(db *gorm.DB, root string) (version string, empty bool, err error) {
 	var tableCount int64
-	if err := database.DB.Raw("SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table', 'view', 'trigger') AND name NOT LIKE 'sqlite_%'").Scan(&tableCount).Error; err != nil {
+	if err := db.Raw("SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table', 'view', 'trigger') AND name NOT LIKE 'sqlite_%'").Scan(&tableCount).Error; err != nil {
 		return "", false, fmt.Errorf("list database objects: %w", err)
 	}
 	if tableCount == 0 {
-		hasData, err := hasDataOutsideEmptyDatabase()
+		hasData, err := hasDataOutsideEmptyDatabase(root)
 		if err != nil {
 			return "", false, err
 		}
@@ -255,14 +341,14 @@ func inspectDatabase() (version string, empty bool, err error) {
 		return "", true, nil
 	}
 	var versionTableCount int64
-	if err := database.DB.Raw("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'db_versions'").Scan(&versionTableCount).Error; err != nil {
+	if err := db.Raw("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'db_versions'").Scan(&versionTableCount).Error; err != nil {
 		return "", false, fmt.Errorf("inspect db_versions table: %w", err)
 	}
 	if versionTableCount == 0 {
 		return "", false, fmt.Errorf("nonempty database has no db_versions table")
 	}
 	var records []versionRecord
-	result := database.DB.Raw(`SELECT id, version FROM db_versions ORDER BY id`).Scan(&records)
+	result := db.Raw(`SELECT id, version FROM db_versions ORDER BY id`).Scan(&records)
 	if result.Error != nil {
 		return "", false, fmt.Errorf("read database version history: %w", result.Error)
 	}
@@ -276,16 +362,16 @@ func inspectDatabase() (version string, empty bool, err error) {
 // hasDataOutsideEmptyDatabase excludes SQLite's own files, the timezone file
 // written before migration starts, the configured log directory, and known
 // operating-system metadata files.
-func hasDataOutsideEmptyDatabase() (bool, error) {
+func hasDataOutsideEmptyDatabase(root string) (bool, error) {
 	settings := config.Get()
-	entries, err := os.ReadDir(settings.DataRoot)
+	entries, err := os.ReadDir(root)
 	if os.IsNotExist(err) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("inspect data directory: %w", err)
 	}
-	logDir, err := filepath.Rel(settings.DataRoot, settings.LogDir)
+	logDir, err := filepath.Rel(root, settings.LogDir)
 	if err != nil || logDir == "." || strings.HasPrefix(logDir, "..") || strings.Contains(logDir, string(filepath.Separator)) {
 		logDir = ""
 	}
@@ -293,13 +379,13 @@ func hasDataOutsideEmptyDatabase() (bool, error) {
 		if entry.Name() == logDir || isSystemMetadata(entry) {
 			continue
 		}
-		if entry.Name() == "tz.txt" && entry.Type().IsRegular() {
+		if (entry.Name() == "tz.txt" || entry.Name() == upgradeLockName) && entry.Type().IsRegular() {
 			continue
 		}
 		if entry.Name() != "db" || !entry.IsDir() {
 			return true, nil
 		}
-		dbEntries, err := os.ReadDir(filepath.Join(settings.DataRoot, "db"))
+		dbEntries, err := os.ReadDir(filepath.Join(root, "db"))
 		if err != nil {
 			return false, fmt.Errorf("inspect database directory: %w", err)
 		}
@@ -400,6 +486,32 @@ func versionLess(a, b [3]int) bool {
 	for i := range a {
 		if a[i] != b[i] {
 			return a[i] < b[i]
+		}
+	}
+	return false
+}
+
+// IsResetSource identifies an explicitly versioned database below the supported chain.
+func IsResetSource(source string) bool {
+	version, err := parseVersion(source)
+	return err == nil && versionLess(version, [3]int{0, 1, 0})
+}
+
+// RequiresMigration_0_2_0 reports whether a supported source crosses the 0.2.0 boundary.
+func RequiresMigration_0_2_0(source string) bool {
+	version, err := parseVersion(source)
+	return err == nil && !versionLess(version, [3]int{0, 1, 0}) && versionLess(version, [3]int{0, 2, 0})
+}
+
+// isRegisteredRelease distinguishes published inputs from abandoned version
+// markers that happen to sort between two releases.
+func isRegisteredRelease(source string) bool {
+	if source == minDataVersion {
+		return true
+	}
+	for _, step := range migrations {
+		if step.version == source {
+			return true
 		}
 	}
 	return false

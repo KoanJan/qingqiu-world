@@ -12,20 +12,23 @@ import (
 func TestSnapshotAcceptsEmptySQLiteReadSidecars(t *testing.T) {
 	store := t.TempDir()
 	active := filepath.Join(t.TempDir(), "active")
-	snapshot := filepath.Join(store, "baseline", "0.1.21")
+	snapshot := filepath.Join(store, "baseline", "0.2.0")
 	root := filepath.Join(snapshot, "data")
 	db, err := openDataDB(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := database.InitializeFreshAt(db, "0.1.21"); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "tz.txt"), []byte("UTC"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.InitializeFreshAt(db, "0.2.0"); err != nil {
 		t.Fatal(err)
 	}
 	if err := closeDataDB(db); err != nil {
 		t.Fatal(err)
 	}
 	manifest, err := createManifest(snapshot, Manifest{
-		Kind: kindBaseline, Release: "0.1.21", ReleaseCommit: "fixture", Database: "0.1.21", DataRoots: []string{active},
+		Kind: kindBaseline, Release: "0.2.0", ReleaseCommit: "fixture", Database: "0.2.0", DataRoots: []string{active},
 	})
 	if err != nil {
 		t.Fatal(err)

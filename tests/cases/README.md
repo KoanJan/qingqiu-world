@@ -4,7 +4,7 @@ Each cross-component case has a self-contained directory under one track. Begin 
 
 ## TypeScript environment
 
-Use Node.js 20.19+ (20.x) or 22.12+. Install the pinned test dependencies once from the repository root:
+Use Node.js 22.13.0 or later. Install the pinned test dependencies once from the repository root:
 
 ~~~bash
 npm --prefix tests ci

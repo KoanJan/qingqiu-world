@@ -11,7 +11,7 @@ This semantic case checks whether the Agent identifies a third disciple from an 
 
 ## Run from the repository root
 
-Use Node.js 20.19+ (20.x) or 22.12+ and Go 1.26.1 or later. Load these `QINGQIU_TEST_*` variables from your shell profile or CI secret store and start the runner in the same command; the [shared Skill](../SKILL.md) gives the run and judgment procedure. Never print or grep values. This case is outside the offline CI suite. Credential provenance and isolation follow [evidence.md](../../../../spec/development/testing/evidence.md).
+Use Node.js 22.13.0 or later and Go 1.26.1 or later. Load these `QINGQIU_TEST_*` variables from your shell profile or CI secret store and start the runner in the same command; the [shared Skill](../SKILL.md) gives the run and judgment procedure. Never print or grep values. This case is outside the offline CI suite. Credential provenance and isolation follow [evidence.md](../../../../spec/development/testing/evidence.md).
 
 | Variable | Value |
 | --- | --- |

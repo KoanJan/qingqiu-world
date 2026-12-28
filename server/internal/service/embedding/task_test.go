@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"qingqiu-world-server/internal/database"
-	"qingqiu-world-server/internal/migration/dev/unreleased/scripts"
 	"qingqiu-world-server/internal/model"
 
 	"github.com/glebarez/sqlite"
@@ -41,10 +40,7 @@ func embeddingTestDB(t *testing.T) *gorm.DB {
 	}
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { sqlDB.Close() })
-	if err = database.InitializeFreshAt(db, "0.1.21"); err != nil {
-		t.Fatal(err)
-	}
-	if err = db.Transaction(func(tx *gorm.DB) error { return scripts.Convert5(tx, dir) }); err != nil {
+	if err = database.InitializeFreshAt(db, "0.2.0"); err != nil {
 		t.Fatal(err)
 	}
 	previous := database.DB

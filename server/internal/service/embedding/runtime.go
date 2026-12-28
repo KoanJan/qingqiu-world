@@ -38,26 +38,42 @@ func clientFor(config model.EmbeddingConfig) *llm.EmbeddingService {
 		config.RequestedDimensions, config.EmbeddingDimension)
 }
 
+// ValidateServingConfiguration checks the same references as Restore without
+// changing application state or starting any workers.
+func ValidateServingConfiguration() error {
+	_, _, err := servingConfiguration()
+	return err
+}
+
+func servingConfiguration() (model.EmbeddingSettings, model.EmbeddingConfig, error) {
+	var settings model.EmbeddingSettings
+	var config model.EmbeddingConfig
+	if err := database.DB.First(&settings, 1).Error; err != nil {
+		return settings, config, err
+	}
+	if id := settings.ServingConfigID(); id != 0 {
+		if err := database.DB.Where("deleted = ?", false).First(&config, id).Error; err != nil {
+			return settings, config, err
+		}
+		if !config.Frozen || (settings.ActiveConfigID != 0 && config.EmbeddingDimension <= 0) {
+			return settings, config, errors.New("invalid active embedding configuration")
+		}
+	}
+	return settings, config, nil
+}
+
 // Restore loads the durable active reference before business workers start.
 func Restore() error {
-	var settings model.EmbeddingSettings
-	if err := database.DB.First(&settings, 1).Error; err != nil {
+	settings, config, err := servingConfiguration()
+	if err != nil {
 		return err
 	}
 	var active operation
-	if id := settings.ServingConfigID(); id != 0 {
-		var config model.EmbeddingConfig
-		if err := database.DB.Where("deleted = ?", false).First(&config, id).Error; err != nil {
-			return err
-		}
-		if !config.Frozen || (settings.ActiveConfigID != 0 && config.EmbeddingDimension <= 0) {
-			return errors.New("invalid active embedding configuration")
-		}
+	if config.ID != 0 {
 		active.configID = settings.ActiveConfigID
 		active.providerID = config.ID
 		if settings.ActiveConfigID == 0 {
-			// A probe may have since measured the provider; this compatibility
-			// space still holds vectors written before dimensions were verified.
+			// The legacy namespace contains vectors from before verification.
 			active.client = llm.NewEmbeddingService(config.BaseURL, config.APIKey, config.ModelID, 0)
 		} else {
 			active.client = clientFor(config)

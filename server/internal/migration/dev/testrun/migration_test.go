@@ -53,21 +53,11 @@ func TestReleasedDataMigratesOnceWithoutTestTables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if db.Migrator().HasColumn("llm_configs", "probe_status") {
-		t.Fatal("released initialization already contains unreleased columns")
-	}
-	chat := model.Action{DecisionID: 1, Type: 0}
-	if err := db.Create(&chat).Error; err != nil {
-		t.Fatal(err)
+	if !db.Migrator().HasColumn("llm_configs", "probe_status") {
+		t.Fatal("current released schema is missing probe status")
 	}
 	if err := runner.Apply(db, root); err != nil {
 		t.Fatal(err)
-	}
-	if !db.Migrator().HasColumn("llm_configs", "probe_status") {
-		t.Fatal("test startup did not apply the registered schema change")
-	}
-	if err := db.First(&chat, chat.ID).Error; err != nil || chat.Type != model.ActionTypeChat {
-		t.Fatalf("Action conversion = %+v, error = %v", chat, err)
 	}
 	data, err := os.ReadFile(statePath)
 	if err != nil {
@@ -94,16 +84,6 @@ func TestReleasedDataMigratesOnceWithoutTestTables(t *testing.T) {
 	if err := db.First(&person, person.ID).Error; err != nil || person.Name != "restart owner" {
 		t.Fatalf("business data changed: %+v, error = %v", person, err)
 	}
-	// Revision 4 replaces the released alarm table; neither table is test metadata.
-	for i, table := range before {
-		if table == "scheduled_events" {
-			before[i] = "alarms"
-		}
-	}
-	// Revision 5 adds these product tables, not test lifecycle metadata.
-	before = append(before, "embedding_settings", "embedding_switch_tasks", "embedding_rebuild_scans",
-		"embedding_rebuild_items", "daily_memory_vectors", "cognitive_memory_vectors", "cognitive_memory_version_vectors")
-
 	sort.Strings(before)
 	after, err := db.Migrator().GetTables()
 	sort.Strings(after)

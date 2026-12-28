@@ -1,4 +1,4 @@
-package unreleased
+package migration
 
 import (
 	"os"
@@ -9,36 +9,21 @@ import (
 
 	"qingqiu-world-server/internal/config"
 	"qingqiu-world-server/internal/model"
-
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
 )
 
-func TestSecondDevelopmentMigrationPreservesRelationsAndAlarmInstant(t *testing.T) {
-	root := t.TempDir()
-	stage := filepath.Join(root, "staged")
-	legacy := filepath.Join(root, "legacy-aos")
-	for _, dir := range []string{stage, legacy} {
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(stage, "tz.txt"), []byte("Asia/Shanghai"), 0644); err != nil {
+func TestReleaseMigration_0_2_0_PreservesActionEffectsAndAlarmInstants(t *testing.T) {
+	db := releasedDatabase_0_1_21(t)
+	root := config.Get().DataRoot
+	legacy := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "tz.txt"), []byte("Asia/Shanghai"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(legacy, "note.txt"), []byte("historical"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("DATA_ROOT", filepath.Join(root, "active"))
 	t.Setenv("AOS_ROOT", legacy)
-	config.Init()
-	db, err := gorm.Open(sqlite.Open(filepath.Join(root, "migration.db")), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.AutoMigrate(&model.Person{}, &model.Action{}, &model.ActionEffect{}, &model.ScheduledEvent{}); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("AOS_META_ROOT", "")
+	t.Setenv("JINSHU_ROOT", "")
 	zone := time.FixedZone("old+08", 8*60*60)
 	trigger := time.Date(2030, 10, 18, 4, 45, 37, 123000000, zone)
 	later := time.Date(2030, 10, 17, 21, 0, 0, 0, time.FixedZone("old-04", -4*60*60))
@@ -59,7 +44,18 @@ func TestSecondDevelopmentMigrationPreservesRelationsAndAlarmInstant(t *testing.
 			t.Fatal(err)
 		}
 	}
-	if err := Apply(db, 2, stage); err != nil {
+	files, err := NewReleaseFiles(root, "0.1.21")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := files.ValidateUpgradePaths(); err != nil {
+		t.Fatal(err)
+	}
+	if err := files.MakeTmpAOSRoot(); err != nil {
+		t.Fatal(err)
+	}
+	RunFrom("0.1.21", files)
+	if err := ValidateReleaseResult(db, files); err != nil {
 		t.Fatal(err)
 	}
 	var chat, other model.Action
@@ -82,22 +78,25 @@ func TestSecondDevelopmentMigrationPreservesRelationsAndAlarmInstant(t *testing.
 	if err := db.First(&effect, 21).Error; err != nil || effect.ActionID != 11 || effect.EffectID != 31 {
 		t.Fatalf("effect relationship after migration: %+v, %v", effect, err)
 	}
-	var alarm model.ScheduledEvent
+	var alarm model.Alarm
 	if err := db.First(&alarm, 31).Error; err != nil || !alarm.TriggerAt.Equal(trigger) {
 		t.Fatalf("alarm instant after migration: %s, %v", alarm.TriggerAt, err)
 	}
 	var raw string
-	if err := db.Raw("SELECT trigger_at FROM scheduled_events WHERE id = 31").Scan(&raw).Error; err != nil || !(strings.HasSuffix(raw, "Z") || strings.HasSuffix(raw, "+00:00")) {
+	if err := db.Raw("SELECT trigger_at FROM alarms WHERE id = 31").Scan(&raw).Error; err != nil || !(strings.HasSuffix(raw, "Z") || strings.HasSuffix(raw, "+00:00")) {
 		t.Fatalf("alarm storage is not UTC: %q, %v", raw, err)
 	}
 	var ordered []int64
-	if err := db.Raw("SELECT id FROM scheduled_events ORDER BY trigger_at, id").Scan(&ordered).Error; err != nil || len(ordered) != 2 || ordered[0] != 31 || ordered[1] != 32 {
+	if err := db.Raw("SELECT id FROM alarms ORDER BY trigger_at, id").Scan(&ordered).Error; err != nil || len(ordered) != 2 || ordered[0] != 31 || ordered[1] != 32 {
 		t.Fatalf("alarm sort order = %v, error = %v", ordered, err)
 	}
-	for _, path := range []string{filepath.Join(stage, "aos", "note.txt"), filepath.Join(legacy, "note.txt")} {
+	for _, path := range []string{filepath.Join(root, "aos", "note.txt"), filepath.Join(legacy, "note.txt")} {
 		content, err := os.ReadFile(path)
 		if err != nil || string(content) != "historical" {
 			t.Fatalf("file %s = %q, %v", path, content, err)
 		}
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "tz.txt")); err != nil || string(data) != "Asia/Shanghai" {
+		t.Fatalf("saved timezone changed: %q, %v", data, err)
 	}
 }

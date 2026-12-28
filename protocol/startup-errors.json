@@ -1,0 +1,33 @@
+{
+  "prefix": "QINGQIU_STARTUP ",
+  "ready": "ready",
+  "errors": {
+    "StartupFailed": { "code": "startup_failed" },
+    "PortConflict": { "code": "port_conflict" },
+    "DataInUse": { "code": "data_in_use" },
+    "OldBackendUnverified": { "code": "old_backend_unverified" },
+    "TimezoneUnavailable": { "code": "timezone_unavailable" },
+    "UpgradePrepareFailed": { "code": "upgrade_prepare_failed" },
+    "UpgradePathPreflightFailed": { "code": "upgrade_path_preflight_failed" },
+    "UpgradeBackupFailed": { "code": "upgrade_backup_failed" },
+    "UpgradeFailed": { "code": "upgrade_failed" },
+    "UpgradeVerificationFailed": { "code": "upgrade_verification_failed" },
+    "DatabaseTooNew": {
+      "code": "database_too_new",
+      "required": ["applicationVersion", "databaseVersion"]
+    },
+    "UpgradePathConflict": {
+      "code": "upgrade_path_conflict",
+      "required": ["path", "relatedPath", "variable"]
+    },
+    "UpgradeSymbolicLink": {
+      "code": "upgrade_symbolic_link",
+      "required": ["path"],
+      "optional": ["relatedPath"]
+    },
+    "UpgradeIndependentMount": {
+      "code": "upgrade_independent_mount",
+      "required": ["path"]
+    }
+  }
+}

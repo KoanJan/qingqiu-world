@@ -22,7 +22,7 @@ request, the expected delay, the tolerance, the criteria, and the limits.
 ## Prerequisites
 
 - A built Go toolchain for `server/`.
-- Node.js 20.19+ (20.x) or 22.12+ and the [pinned test dependencies](../../README.md#typescript-environment).
+- Node.js 22.13.0 or later and the [pinned test dependencies](../../README.md#typescript-environment).
 - Six provider variables. Values are never written to evidence:
 
     ~~~bash

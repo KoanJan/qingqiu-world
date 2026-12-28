@@ -113,3 +113,34 @@ func normalizeSQLiteWAL(root string) error {
 	}
 	return nil
 }
+
+// isBlankReleaseData detects old, tool-generated baselines that never hosted
+// a world. It runs against the verified staging copy only.
+func isBlankReleaseData(root string) (bool, error) {
+	uri, err := database.SQLiteFileURI(filepath.Join(root, "db", "database.db"), "mode=ro")
+	if err != nil {
+		return false, err
+	}
+	db, err := sql.Open("sqlite", uri)
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	for _, table := range []string{"persons", "messages", "events", "works", "knowledge_bases", "scheduled_events", "daily_memories", "cognitive_memories"} {
+		var exists bool
+		if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)", table).Scan(&exists); err != nil {
+			return false, err
+		}
+		if !exists {
+			continue
+		}
+		var populated bool
+		if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM " + table + ")").Scan(&populated); err != nil {
+			return false, err
+		}
+		if populated {
+			return false, nil
+		}
+	}
+	return true, nil
+}

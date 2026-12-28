@@ -1,10 +1,12 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 
+	"qingqiu-world-server/cmd/internal/startupprotocol"
 	"qingqiu-world-server/internal/config"
 	"qingqiu-world-server/internal/database"
 	applogger "qingqiu-world-server/internal/logger"
@@ -12,21 +14,33 @@ import (
 	"qingqiu-world-server/internal/migration/dev"
 	"qingqiu-world-server/internal/migration/dev/testrun"
 	"qingqiu-world-server/internal/migration/dev/unreleased"
-	"qingqiu-world-server/internal/service/world"
 
 	"github.com/joho/godotenv"
 )
 
-func loadEnvironment() {
-	exePath, _ := os.Executable()
-	exeDir := filepath.Dir(exePath)
-	envFile := filepath.Join(exeDir, ".env")
-	if err := godotenv.Load(envFile); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: could not load %s: %v\n", envFile, err)
+func loadEnvironment() []error {
+	envFiles := []string{".env"}
+	if exePath, err := os.Executable(); err == nil {
+		envFile := filepath.Join(filepath.Dir(exePath), ".env")
+		envFiles[0] = envFile
+		if cwdEnv, err := filepath.Abs(".env"); err != nil || cwdEnv != envFile {
+			envFiles = append(envFiles, ".env")
+		}
 	}
-	if err := godotenv.Load(); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: could not load .env from cwd: %v\n", err)
+	var warnings []error
+	for _, envFile := range envFiles {
+		err := godotenv.Load(envFile)
+		if err == nil {
+			continue
+		}
+		var pathErr *os.PathError
+		if !errors.As(err, &pathErr) {
+			// Parser errors may include the contents of the environment file.
+			err = fmt.Errorf("invalid syntax in %s", envFile)
+		}
+		warnings = append(warnings, err)
 	}
+	return warnings
 }
 
 // releaseOnlyMode reports whether this process was launched by the release
@@ -58,7 +72,7 @@ func prepareTestMigrations() (*testrun.Runner, error) {
 
 // prepareData validates the startup mode before opening product data. The
 // returned cleanup releases the database before relinquishing the dataset lock.
-func prepareData() (bool, func(), error) {
+func prepareData(envWarnings []error) (bool, func(), error) {
 	if err := migration.ValidateReleaseChain(); err != nil {
 		return false, nil, fmt.Errorf("invalid release migration chain: %w", err)
 	}
@@ -76,11 +90,15 @@ func prepareData() (bool, func(), error) {
 	}
 
 	unlock := func() {}
+	ordinary := !developerMode && !releaseOnly && testMigrations == nil
+	root := config.Get().DataRoot
 	if developerMode {
 		unlock, err = dev.Start(buildCommit)
-		if err != nil {
-			return false, nil, fmt.Errorf("prepare developer data: %w", err)
-		}
+	} else if ordinary {
+		unlock, err = migration.LockData(root)
+	}
+	if err != nil {
+		return false, nil, fmt.Errorf("acquire data directory: %w", err)
 	}
 	cleanup := unlock
 	prepared := false
@@ -91,9 +109,12 @@ func prepareData() (bool, func(), error) {
 	}()
 
 	applogger.Init()
-	if !releaseOnly {
-		applogger.Info("Qingqiu World Server config initialized", "config", config.Get())
-		applogger.Info("Starting Qingqiu World Server")
+	for _, warning := range envWarnings {
+		applogger.Warn("Could not load .env", "error", warning)
+	}
+	release, err := prepareRelease(root, ordinary)
+	if err != nil {
+		return false, nil, withStartupCode(startupprotocol.UpgradePrepareFailed, fmt.Errorf("prepare release data: %w", err))
 	}
 	database.Init()
 	sqlDB, err := database.DB.DB()
@@ -106,10 +127,12 @@ func prepareData() (bool, func(), error) {
 			applogger.Error("Close product database", "error", err)
 		}
 	}
-	if err := world.InitTime(database.DB, config.Get().DataRoot); err != nil {
-		return false, nil, fmt.Errorf("initialize world time: %w", err)
+	if err := release.apply(root, releaseOnly && os.Getenv("RELEASE_BLANK_BASELINE") == "1"); err != nil {
+		if release.files != nil {
+			err = withStartupCode(startupprotocol.UpgradeFailed, err)
+		}
+		return false, nil, err
 	}
-	migration.Run()
 	if testMigrations != nil {
 		if err := testMigrations.Apply(database.DB, config.Get().DataRoot); err != nil {
 			return false, nil, fmt.Errorf("prepare test data: %w", err)

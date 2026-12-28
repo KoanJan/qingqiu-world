@@ -16,7 +16,6 @@ import (
 
 	"qingqiu-world-server/internal/config"
 	"qingqiu-world-server/internal/database"
-	"qingqiu-world-server/internal/migration/dev/unreleased/scripts"
 	"qingqiu-world-server/internal/model"
 	"qingqiu-world-server/internal/service/embedding"
 	"qingqiu-world-server/internal/service/kb"
@@ -200,8 +199,7 @@ func prepareRecovery(t *testing.T, endpoint string, count int) (*gorm.DB, string
 	t.Setenv("DATA_ROOT", root)
 	config.Init()
 	db := openRecoveryDB(t)
-	requireRecovery(t, database.InitializeFreshAt(db, "0.1.21"))
-	requireRecovery(t, db.Transaction(func(tx *gorm.DB) error { return scripts.Convert5(tx, root) }))
+	requireRecovery(t, database.InitializeFreshAt(db, "0.2.0"))
 
 	a := model.EmbeddingConfig{Name: "A", BaseURL: endpoint, ModelID: "a", EmbeddingDimension: 2, ProbeStatus: model.EmbeddingProbePassed, Frozen: true}
 	b := model.EmbeddingConfig{Name: "B", BaseURL: endpoint, ModelID: "b", EmbeddingDimension: 2, ProbeStatus: model.EmbeddingProbePassed}

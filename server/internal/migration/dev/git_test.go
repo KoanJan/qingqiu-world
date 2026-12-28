@@ -13,7 +13,7 @@ import (
 func TestKnownPersistentSourceScopesTheRegistryGuard(t *testing.T) {
 	for path, want := range map[string]bool{
 		"server/internal/model/person.go":                        true,
-		"server/internal/migration/sql/0.1.22.sql":               true,
+		"server/internal/migration/sql/0.2.0/1.sql":              true,
 		"server/internal/migration/migration_0_1_19.go":          true,
 		"server/internal/migration/legacy_workspace_path.go":     true,
 		"server/internal/migration/dev/unreleased/registry.go":   true,

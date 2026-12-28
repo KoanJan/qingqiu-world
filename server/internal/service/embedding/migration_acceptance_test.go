@@ -13,10 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"fmt"
+	"gorm.io/gorm"
 	"qingqiu-world-server/internal/config"
 	"qingqiu-world-server/internal/database"
 	"qingqiu-world-server/internal/dops"
-	"qingqiu-world-server/internal/migration/dev/unreleased"
+	"qingqiu-world-server/internal/migration"
 	"qingqiu-world-server/internal/model"
 	"qingqiu-world-server/internal/service/embedding"
 	"qingqiu-world-server/internal/service/kb"
@@ -28,7 +30,7 @@ func TestMigrationPreservesKBGrantAndFirstActivationReplacesLegacyVectors(t *tes
 	t.Setenv("DATA_ROOT", root)
 	config.Init()
 	db := openRecoveryDB(t)
-	requireRecovery(t, database.InitializeFreshAt(db, "0.1.21"))
+	seedLegacyEmbeddingSchema(t, db)
 	ctx := context.Background()
 	var calls atomic.Int64
 	provider := recoveryProvider(t, &calls)
@@ -94,18 +96,10 @@ func TestMigrationPreservesKBGrantAndFirstActivationReplacesLegacyVectors(t *tes
 
 	requireRecovery(t, db.Exec("UPDATE knowledge_bases SET index_file_path=? WHERE id=?",
 		filepath.Join(previousRoot, filepath.FromSlash(paths.Graph(book.ID, 0))), book.ID).Error)
-	requireRecovery(t, unreleased.Apply(db, 5, root))
-	draft := model.EmbeddingConfig{Name: "\t\u3000", ModelID: "draft-model", CreatedAt: stamp, UpdatedAt: stamp}
-	requireRecovery(t, db.Create(&draft).Error)
-	requireRecovery(t, unreleased.Apply(db, 6, root))
-	requireRecovery(t, unreleased.Apply(db, 6, root))
-	requireRecovery(t, unreleased.Apply(db, 7, root))
-	requireRecovery(t, unreleased.Apply(db, 7, root))
-	// Step 5 replays against current models. Remove the new column to exercise
-	// step 8 against the schema of a development database already at step 7.
-	requireRecovery(t, db.Exec("ALTER TABLE embedding_configs DROP COLUMN batch_size").Error)
-	requireRecovery(t, unreleased.Apply(db, 8, root))
-	requireRecovery(t, unreleased.Apply(db, 8, root))
+	requireRecovery(t, db.Exec(insertConfig, 13, "\t\u3000", "draft-model", provider.URL, "fixture-key", "", stamp, stamp).Error)
+	requireRecovery(t, applyReleaseMigration(t))
+	var draft model.EmbeddingConfig
+	requireRecovery(t, db.First(&draft, 13).Error)
 	requireRecovery(t, db.First(&doc, doc.ID).Error)
 	requireRecovery(t, db.First(&revision, revision.ID).Error)
 	requireRecovery(t, db.First(&orphan, orphan.ID).Error)
@@ -237,7 +231,7 @@ func TestMigrationRecoversMissingKBVectorStores(t *testing.T) {
 	t.Setenv("DATA_ROOT", root)
 	config.Init()
 	db := openRecoveryDB(t)
-	requireRecovery(t, database.InitializeFreshAt(db, "0.1.21"))
+	seedLegacyEmbeddingSchema(t, db)
 	var calls atomic.Int64
 	provider := recoveryProvider(t, &calls)
 	stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -267,8 +261,7 @@ func TestMigrationRecoversMissingKBVectorStores(t *testing.T) {
 	grant := model.KBAccess{KBID: lost.ID, PersonID: person.ID}
 	requireRecovery(t, db.Create(&grant).Error)
 
-	requireRecovery(t, unreleased.Apply(db, 5, root))
-	requireRecovery(t, unreleased.Apply(db, 7, root))
+	requireRecovery(t, applyReleaseMigration(t))
 	for _, book := range []*model.KnowledgeBase{&empty, &lost} {
 		requireRecovery(t, db.First(book, book.ID).Error)
 		path := filepath.Join(root, "kb", strconv.FormatInt(book.ID, 10), "vectors.db")
@@ -339,7 +332,7 @@ func TestMigrationPreservesAnExistingCorruptKBVectorFile(t *testing.T) {
 	t.Setenv("DATA_ROOT", root)
 	config.Init()
 	db := openRecoveryDB(t)
-	requireRecovery(t, database.InitializeFreshAt(db, "0.1.21"))
+	seedLegacyEmbeddingSchema(t, db)
 	book := model.KnowledgeBase{Name: "Corrupt vector store"}
 	requireRecovery(t, db.Create(&book).Error)
 	path := filepath.Join(root, "kb", strconv.FormatInt(book.ID, 10), "vectors.db")
@@ -347,7 +340,7 @@ func TestMigrationPreservesAnExistingCorruptKBVectorFile(t *testing.T) {
 	const corruptFile = "not a SQLite database"
 	requireRecovery(t, os.WriteFile(path, []byte(corruptFile), 0600))
 
-	if err := unreleased.Apply(db, 5, root); err == nil {
+	if err := applyReleaseMigration(t); err == nil {
 		t.Fatal("migration treated an existing corrupt file as a missing vector database")
 	}
 	contents, err := os.ReadFile(path)
@@ -355,4 +348,23 @@ func TestMigrationPreservesAnExistingCorruptKBVectorFile(t *testing.T) {
 	if string(contents) != corruptFile {
 		t.Fatal("migration overwrote an existing corrupt vector database")
 	}
+}
+
+func seedLegacyEmbeddingSchema(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	schema, err := os.ReadFile(filepath.Join("..", "..", "migration", "testdata", "0.1.21.sql"))
+	requireRecovery(t, err)
+	requireRecovery(t, db.Exec(string(schema)).Error)
+	requireRecovery(t, db.Create(&model.DBVersion{Version: "0.1.21"}).Error)
+}
+
+func applyReleaseMigration(t *testing.T) (err error) {
+	t.Helper()
+	defer func() {
+		if cause := recover(); cause != nil {
+			err = fmt.Errorf("%v", cause)
+		}
+	}()
+	migration.Run()
+	return nil
 }

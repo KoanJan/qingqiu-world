@@ -16,7 +16,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -o qingqiu-world-server ./cmd/
 
 # Stage 3: Runtime with nginx
 FROM alpine:3.21
-RUN apk add --no-cache nginx ca-certificates tzdata
+RUN apk add --no-cache nginx ca-certificates tzdata && ln -sf /usr/share/zoneinfo/Etc/UTC /etc/localtime
 
 WORKDIR /app
 COPY --from=server-builder /server/qingqiu-world-server .

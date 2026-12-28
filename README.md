@@ -95,9 +95,19 @@ Download the latest release for your platform — macOS (Apple Silicon / Intel),
 
 Chat needs one LLM API key (any OpenAI-compatible provider). Knowledge-base indexing additionally requires an embedding model, and web search requires a search provider — both are configured in Settings after first launch.
 
+### Upgrading to 0.2.0
+
+If you have existing 0.1.x data, close and reopen your current app first. Wait for it to start normally, then close it and install 0.2.0. This gives older versions a chance to finish recording their database version.
+
+The app backs up the business files inside its data directory before a supported upgrade. If an upgrade stops, follow the instructions in the startup dialog. After a recoverable interruption, the next start restores the verified backup and retries. Keep any externally configured legacy file roots available during the upgrade. Their original files remain in place.
+
+The app checks the database version at startup. If your data requires a newer version, the startup dialog tells you which version to install. Restore a separate pre-upgrade copy of your data before opening an app released before 0.2.0.
+
 ### Development Mode
 
-Requires Go 1.26+ and Node.js 20.19+ (or 22.12+).
+Requires Go 1.26+ and Node.js 22.13.0 or later.
+
+Edit [the startup error catalog](protocol/startup-errors.json) to change an error code or its parameters. Run `npm run generate:startup-protocol` to update the Go and TypeScript definitions, then run `npm run test:startup-protocol` to verify the decoder.
 
 ```bash
 git clone https://github.com/KoanJan/qingqiu-world.git

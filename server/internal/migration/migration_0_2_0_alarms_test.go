@@ -1,12 +1,9 @@
-package scripts
+package migration
 
 import (
-	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
 	"qingqiu-world-server/internal/model"
 	"qingqiu-world-server/internal/service/eventqueue"
 )
@@ -14,14 +11,8 @@ import (
 // Convert both old modes in every state, including queued terminal reminders.
 // Payload contents are deliberately stale: authoritative origin and time come
 // from the retained Event and Alarm, never old prepared outward-facing text.
-func TestConvert4PreservesReminderHistoryAndQueuedIdentity(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "upgrade.db")), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.AutoMigrate(&model.ScheduledEvent{}, &model.Event{}, &model.AgentEventBuffer{}, &model.ActionEffect{}); err != nil {
-		t.Fatal(err)
-	}
+func TestReleaseMigration_0_2_0_PreservesReminderHistoryAndQueuedIdentity(t *testing.T) {
+	db := releasedDatabase_0_1_21(t)
 	at := time.Date(2026, 11, 4, 8, 8, 41, 0, time.UTC)
 	for i := int64(1); i <= 6; i++ {
 		state := []model.ScheduledEventStatus{model.ScheduledEventStatusPending, model.ScheduledEventStatusTriggered, model.ScheduledEventStatusCancelled}[(i-1)%3]
@@ -53,9 +44,7 @@ func TestConvert4PreservesReminderHistoryAndQueuedIdentity(t *testing.T) {
 	if err := db.Create(&effect).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Transaction(func(tx *gorm.DB) error { return Convert4(tx, "") }); err != nil {
-		t.Fatal(err)
-	}
+	Run()
 	if db.Migrator().HasTable("scheduled_events") {
 		t.Fatal("legacy table remains")
 	}
@@ -93,10 +82,8 @@ func TestConvert4PreservesReminderHistoryAndQueuedIdentity(t *testing.T) {
 	if err != nil || restored.TriggerAction == nil || restored.TriggerAction.Background != "Earlier background" || restored.TriggerAction.Reason != "Earlier reason" {
 		t.Fatalf("lost delivery provenance: %+v %v", restored, err)
 	}
-	// A repeat after the committed conversion is safe and preserves deliveries.
-	if err := db.Transaction(func(tx *gorm.DB) error { return Convert4(tx, "") }); err != nil {
-		t.Fatal(err)
-	}
+	// Starting at the current release preserves the migrated reminders.
+	Run()
 	var count int64
 	db.Model(&model.Alarm{}).Count(&count)
 	if count != 6 {
@@ -104,24 +91,16 @@ func TestConvert4PreservesReminderHistoryAndQueuedIdentity(t *testing.T) {
 	}
 }
 
-func TestConvert4RollsBackWhenQueuedOriginCannotBeResolved(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "rollback.db")), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.AutoMigrate(&model.ScheduledEvent{}, &model.Event{}, &model.AgentEventBuffer{}); err != nil {
-		t.Fatal(err)
-	}
+func TestReleaseMigration_0_2_0_RollsBackWhenQueuedOriginCannotBeResolved(t *testing.T) {
+	db := releasedDatabase_0_1_21(t)
 	if err := db.Create(&model.ScheduledEvent{ID: 1, PersonID: 7, Message: "Keep me"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Create(&model.AgentEventBuffer{PersonID: 7, EventID: 999, EventType: int(eventqueue.EventTypeAlarm), PayloadJSON: `{}`}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Transaction(func(tx *gorm.DB) error { return Convert4(tx, "") }); err == nil {
-		t.Fatal("orphan delivery silently migrated")
-	}
-	if !db.Migrator().HasTable("scheduled_events") || db.Migrator().HasTable("alarms") {
+	expectReleaseMigrationFailure(t, "source: record not found")
+	if getDBVersion() != "0.1.21" || !db.Migrator().HasTable("scheduled_events") || db.Migrator().HasTable("alarms") {
 		t.Fatal("partial upgrade committed")
 	}
 }
